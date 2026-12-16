@@ -1,7 +1,14 @@
 # Azur851A-ESP32
 
 WiFi web remote for the **Cambridge Audio Azur 851A** amplifier, built on an ESP32 talking to the
-amp's rear-panel RS232 port (Azur 851A Serial Control Protocol V1.0).
+amp's rear-panel RS232 port.
+
+Protocol reference: [Azur 851A Serial Control Protocol V1.0 (PDF, Cambridge Audio)](https://www.cambridgeaudio.com/sites/default/files/compliance/doc/Azur%20851A%20Serial%20Protocol%20V1.0.pdf)
+
+<p align="center">
+  <img src="docs/webui.png" alt="Web UI screenshot" width="420"><br>
+  <sub>Web UI (shown with sample data)</sub>
+</p>
 
 Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 
