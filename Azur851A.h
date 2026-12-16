@@ -1,0 +1,101 @@
+#pragma once
+#include <Arduino.h>
+
+// Driver for the Cambridge Audio Azur 851A RS232 Serial Control Protocol V1.0.
+// Frames are ASCII: '#' <group> ',' <number:2 digits> ',' <data> CR
+// Link settings: 9600 baud, 8N1, no handshake.
+//
+// The protocol has no status queries: the amp pushes Group 4 updates whenever
+// something changes (front panel, IR remote or a serial command), so every
+// State field starts as UNKNOWN (-1) until the amp reports it.
+class Azur851A {
+public:
+  static const int UNKNOWN = -1;
+
+  struct State {
+    int8_t power = UNKNOWN;        // 0 standby, 1 on
+    int8_t mute = UNKNOWN;         // 0 off, 1 on
+    int8_t volume = UNKNOWN;       // 0..96
+    int8_t volumeRamp = 0;         // 1 increasing, -1 decreasing, 0 stopped
+    int8_t balance = UNKNOWN;      // 0..16, 8 = centre
+    int8_t bass = UNKNOWN;         // 0..30, 15 = flat
+    int8_t treble = UNKNOWN;       // 0..30, 15 = flat
+    int8_t input = UNKNOWN;        // 1..7
+    int8_t inputBalanced = UNKNOWN;// 1 if input 1/2 is on its balanced (XLR) socket
+    int8_t tapeMonitor = UNKNOWN;  // 0 off, 1 on
+    int8_t lcd = UNKNOWN;          // 0 off, 1 dim, 2 bright
+    int8_t speakers = UNKNOWN;     // 0 A, 1 A+B, 2 B
+    int8_t headphones = UNKNOWN;   // 0 out, 1 in
+    int8_t abusInput = UNKNOWN;    // 1..7, 8 = tape monitor
+    int8_t direct = UNKNOWN;       // 0 off, 1 on
+    String softwareVersion;
+    String protocolVersion;
+    String inputNames[8];          // 1..7 + tape monitor
+    int8_t lastError = 0;          // Group 5 code, 0 = none
+    uint32_t lastErrorMs = 0;
+    uint32_t lastRxMs = 0;
+  };
+
+  typedef void (*LogHandler)(bool tx, const char* line);
+  typedef void (*InputNameHandler)(int input, const String& name);
+
+  void begin(HardwareSerial& port, int rxPin, int txPin);
+  void loop();
+
+  State& state() { return state_; }
+  void onLog(LogHandler h) { logHandler_ = h; }
+  void onInputName(InputNameHandler h) { nameHandler_ = h; }
+
+  // Group 1: control commands
+  void selectInput(int input, bool balanced = false); // 1..7, balanced only for 1 & 2
+  void inputUp();
+  void inputDown();
+  void setTapeMonitor(bool on);
+  void setPower(bool on);
+  void setMute(bool on);
+  void setVolume(int level);         // 0..96
+  void volumeUp();                   // ramps until volumeStop()
+  void volumeDown();                 // ramps until volumeStop()
+  void volumeStop();
+  void setBalance(int level);        // 0..16, 8 = centre
+  void balanceLeft();
+  void balanceRight();
+  void setLcdBrightness(int level);  // 0 off, 1 dim, 2 bright
+  void setSpeakers(int selection);   // 0 A, 1 A+B, 2 B
+  void setBass(int level);           // 0..30, 15 = flat
+  void setTreble(int level);         // 0..30, 15 = flat
+  void setDirect(bool on);
+
+  // Group 2: setup commands
+  void requestVersions();
+  bool setInputName(int input, const String& name); // 1..8, 1-8 printable chars
+
+  // Sends a raw frame such as "#1,13,20" (the leading '#' and trailing CR are optional).
+  void sendRaw(String line);
+
+  static const char* errorText(int code);
+
+private:
+  static const uint8_t TX_QUEUE_LEN = 16;
+  static const uint32_t TX_GAP_MS = 40;
+  static const size_t RX_BUF_LEN = 32;
+
+  void send(uint8_t group, uint8_t number, const char* data = "", bool coalesce = false);
+  void enqueue(const String& line);
+  void handleLine(const char* line);
+  void handleSetupReply(int number, const char* data);
+  void handleUpdate(int number, const char* data);
+
+  HardwareSerial* port_ = nullptr;
+  State state_;
+  LogHandler logHandler_ = nullptr;
+  InputNameHandler nameHandler_ = nullptr;
+
+  char rxBuf_[RX_BUF_LEN];
+  size_t rxLen_ = 0;
+
+  String txQueue_[TX_QUEUE_LEN];
+  uint8_t txHead_ = 0;
+  uint8_t txCount_ = 0;
+  uint32_t lastTxMs_ = 0;
+};

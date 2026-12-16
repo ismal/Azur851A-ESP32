@@ -1,0 +1,8 @@
+# Private WiFi / OTA passwords
+secrets.h
+
+# Build output
+build/
+*.bin
+*.elf
+*.map
