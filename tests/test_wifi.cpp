@@ -37,6 +37,10 @@ void testAccessPointAfterSetup() {
   // The home network disappears in that minute: it stays on, with the new password
   { fresh(); WifiSetup w; setUpHome(w); run(w, 20); w.setApPassword("new-ap-pass"); run(w, 5); WiFi.air.clear(); run(w, 100);
     CHECK(w.apActive() && WiFi.ap && WiFi.apPassword == "new-ap-pass"); }
+  // The page can tell which password works, and doesn't report a success that is over
+  { fresh(); WifiSetup w; setUpHome(w); CHECK(says(w, "\"trial\":\"ok\"") && says(w, "\"apOld\":false")); w.setApPassword("new-ap-pass"); run(w, 5);
+    CHECK(says(w, "\"apOld\":true")); run(w, 70); CHECK(says(w, "\"apOld\":false")); WiFi.air.clear(); run(w, 40);
+    CHECK(says(w, "\"trial\":\"\"") && says(w, "\"connected\":false") && says(w, "\"apOld\":false")); }
   // It could not be started: keep trying
   { fresh(); WiFi.apBroken = true; WifiSetup w; w.begin(); run(w, 12); CHECK(!w.apActive()); WiFi.apBroken = false; run(w, 6); CHECK(w.apActive()); }
   { fresh(); WiFi.apBroken = true; WifiSetup w; setUpHome(w); WiFi.apBroken = false; run(w, 30); CHECK(w.connected() && !w.apActive()); }
@@ -49,6 +53,9 @@ void testRemembering() {
   // Switching to a network that doesn't work returns to the old one, also after a restart
   { WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WifiSetup w; w.begin(); run(w, 5); w.connectTo("Nope", "whatever1"); run(w, 30);
     CHECK(w.connected() && WiFi.joined == "Home"); CHECK(says(w, "\"trialSsid\":\"Nope\"")); }
+  // A wrong new password for the network it is on: the old connection doesn't count as success
+  { fresh(); WifiSetup w; setUpHome(w); std::string before = flash.data["net/sta"]; w.connectTo("Home", "wrongpass1"); run(w, 2);
+    CHECK(says(w, "\"trial\":\"running\"")); run(w, 25); CHECK(says(w, "\"trial\":\"failed\"")); CHECK(flash.data["net/sta"] == before); }
   // Saving fails: works for now, tells the user, and keeps what was saved before
   { std::string before = flash.data["net/sta"]; WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WiFi.air["Other"] = "otherpass"; WifiSetup w; w.begin(); run(w, 5);
     flash.broken = true; w.connectTo("Other", "otherpass"); run(w, 5); CHECK(w.connected() && says(w, "\"unsaved\":true") && w.unsaved());

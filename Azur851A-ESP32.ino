@@ -289,14 +289,14 @@ void handleCommand() {
         server.send(409, "text/plain", "The volume has changed in the meantime, try again.");
         return;
       }
-      queued = volume.setFrom(was, v);
+      volume.setFrom(was, v);
     } else {
       queued = volume.set(v);
     }
   }
   else if (c == "volstep") {
     if (v == 0) return badRequest("volstep: v must be 1 or -1");
-    queued = volume.step(v);
+    volume.step(v);
   }
   else if (c == "volup" || c == "voldown" || c == "volhold" || c == "volstop") {
     // The id tells holds apart, so that one phone can't keep the hold of another going.

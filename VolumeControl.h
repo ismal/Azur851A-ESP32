@@ -2,23 +2,25 @@
 #include "Azur851A.h"
 
 // All volume changes go through here, so that the volume can't run away or jump up
-// when a phone, the WiFi, this ESP32 or the serial cable fails:
+// when a phone, the WiFi, this ESP32 or the serial cable fails, or when someone uses
+// the knob or the IR remote at the same moment:
 //
 //  - The amp's Volume Up command is never used, because it keeps going until it is
 //    stopped. Every change is a "go to level" command, and nothing goes above the limit.
-//  - Relative changes (taps, holds, dragging the slider) start from a level that the
-//    amp has just reported, never from a level that was only asked for. So they are
-//    sent one at a time, and the next one waits for the amp's report.
-//  - If the last report is more than a moment old, the amp is asked again first. It has
-//    no command for that, but answers Volume Stop with its level.
+//  - Relative changes (taps, holds, dragging the slider) and the limit are worked out at
+//    the instant of sending, from the level that the amp reported last. They never wait
+//    in the queue, and the next one waits until the amp has confirmed this one.
+//  - If that report is more than a moment old, the amp is asked first. It has no command
+//    for that, but answers Volume Stop with its level. If it doesn't, the volume is
+//    turned down a little, which is reported. An old level is never used.
 class VolumeControl {
 public:
   VolumeControl(Azur851A& amp, int limit) : amp_(amp), limit_(limit) {}
 
-  // These return false when refused because too many commands are waiting.
-  bool set(int level);                // go to a level, whatever the volume is now
-  bool setFrom(int was, int level);   // the same, but only if the volume is `was`
-  bool step(int direction);           // one step, +1 or -1
+  bool set(int level);                // go to a level, whatever the volume is now;
+                                      // false = refused, too many commands are waiting
+  void setFrom(int was, int level);   // the same, but only if the volume is `was`
+  void step(int direction);           // one step, +1 or -1
 
   // Keeps stepping while holdKeepAlive() is called. The id tells holds of different
   // phones apart: only the phone that started the last one can keep it going.
@@ -33,26 +35,28 @@ public:
   // Returns nullptr when accepted, otherwise a message for the user.
   const char* sendRaw(String line);
 
-  void loop();
+  void loop();  // call right after the loop() of the amp
 
 private:
   bool known(int& level) const;
-  bool send(int level);
-  bool dispatch();
+  void sent(int level, int before);
   bool wanted() const { return wantSet_ || wantSteps_ || holdDirection_; }
   void drop();
   void forget();
   bool learn();
+  bool nudge();
   void learnLoop();
-  void holdLoop();
+  void expire();
   void limitLoop();
+  void changeLoop();
   void handleReport(int level);
 
   static const uint32_t KEEPALIVE_MS = 700;   // hold ends when keep-alives stop
   static const uint32_t STEP_MS = 150;        // pace while holding
   static const uint32_t REPLY_MS = 1500;      // the amp must report a change within this time
   static const uint32_t STOP_REPLY_MS = 300;  // and answer Volume Stop within this time
-  static const uint32_t VERIFY_MS = 2000;     // ask again if the last report is older
+  static const uint32_t VERIFY_MS = 500;      // ask again if the last report is older
+  static const uint32_t NUDGE_VERIFY_MS = 2000;  // the same, if this amp never answers Volume Stop
   static const uint32_t WANT_MS = 3000;       // a change that had to wait longer is dropped
   static const int MAX_HOLD_UP_STEPS = 30;    // one hold can't raise the volume further than this
 
@@ -66,7 +70,7 @@ private:
   bool elsewhere_ = false;        // meanwhile the volume was also changed by someone else
   uint32_t sentMs_ = 0;
 
-  // Changes waiting to be sent: a level, if the volume is still was_, or a number of steps
+  // Changes that are waiting: a level, if the volume is still was_, or a number of steps
   bool wantSet_ = false;
   int want_ = 0;
   int was_ = 0;
@@ -85,10 +89,12 @@ private:
   uint32_t learnReports_ = 0, learnPongs_ = 0;
   uint32_t pongMs_ = 0;           // when the second question was answered, 0 = not yet
   bool relearn_ = false;          // find out the level as soon as there is room in the queue
-  uint8_t stopMisses_ = 0;        // times Volume Stop wasn't answered, in a row
+  bool nudged_ = false;           // the volume was turned down a little to find out the level
+  bool stopMissed_ = false;       // Volume Stop wasn't answered the last time
 
   uint32_t seenReports_ = 0;
   uint32_t levelMs_ = 0;          // last report
   uint32_t limitMs_ = 0;
+  bool limitStopped_ = false;     // Volume Stop was sent, the limit comes next
   bool wasLost_ = false;
 };

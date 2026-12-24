@@ -8,6 +8,8 @@ enum wl_status_t { WL_IDLE_STATUS = 0, WL_NO_SSID_AVAIL = 1, WL_CONNECTED = 3, W
 #define WIFI_SCAN_FAILED (-2)
 #define WIFI_AUTH_OPEN 0
 #define WIFI_OFF 0
+enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_GOT_IP };
+struct arduino_event_info_t {};
 
 struct Radio {
   std::map<std::string, std::string> air;  // networks in range: name -> password
@@ -19,13 +21,16 @@ struct Radio {
   uint32_t since = 0;
   bool busy = false;
   wl_status_t state = WL_DISCONNECTED;
+  std::function<void(arduino_event_id_t, arduino_event_info_t)> gotIp;
+  uint32_t downAt = 0;                     // like the real one, disconnecting takes a moment
 
   void tick() {
+    if (downAt && millis() >= downAt) { downAt = 0; joined = ""; state = WL_DISCONNECTED; }
     if (busy && millis() - since > 1500) {
       if (!air.count(wanted)) { state = WL_NO_SSID_AVAIL; busy = false; }
       else if (air[wanted] != password) { state = WL_DISCONNECTED; busy = false; }
-      else if (millis() - since > 2500) { state = WL_CONNECTED; joined = wanted; busy = false; }
-      else state = WL_IDLE_STATUS;
+      else if (millis() - since > 2500) { state = WL_CONNECTED; joined = wanted; busy = false; if (gotIp) gotIp(ARDUINO_EVENT_WIFI_STA_GOT_IP, {}); }
+      else if (!downAt) state = WL_IDLE_STATUS;
     }
     if (state == WL_CONNECTED && !air.count(joined)) { state = WL_DISCONNECTED; joined = ""; }
   }
@@ -39,7 +44,8 @@ struct Radio {
   IPAddress localIP() const { return {}; }
   int softAPgetStationNum() { return clients; }
   void begin(const char* s, const char* p) { wanted = s; password = p ? p : ""; since = millis(); busy = true; begins++; }
-  void disconnect() { state = WL_DISCONNECTED; joined = ""; busy = false; }
+  void onEvent(std::function<void(arduino_event_id_t, arduino_event_info_t)> f, arduino_event_id_t) { gotIp = f; }
+  void disconnect() { busy = false; if (state == WL_CONNECTED) { downAt = millis() + 100; if (downAt == 0) downAt = 1; } else state = WL_DISCONNECTED; }
   wl_status_t status() const { return state; }
   String SSID() { return joined; }
   String SSID(int) { return found; }

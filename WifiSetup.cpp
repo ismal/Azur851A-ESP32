@@ -88,6 +88,9 @@ void WifiSetup::begin() {
   loadNetwork();
   apPassword_ = prefs_.getString("appass", DEFAULT_AP_PASSWORD);
 
+  // After disconnecting, the status can still say "connected" for a moment. With the same
+  // network and a new, wrong password that would look like success, so wait for this too.
+  WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t) { gotAddress_ = true; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
   WiFi.persistent(false);         // this class remembers the network itself
   WiFi.setAutoReconnect(false);   // and reconnects itself
   WiFi.setHostname(HOSTNAME);
@@ -121,6 +124,7 @@ void WifiSetup::startAttempt(const String& ssid, const String& password) {
   tryPassword_ = password;
   attempting_ = true;
   connected_ = false;
+  gotAddress_ = false;
   attemptMs_ = joinMs_ = millis();
   Serial.printf("Connecting to WiFi '%s'\n", trySsid_.c_str());
   WiFi.begin(trySsid_.c_str(), tryPassword_.length() ? tryPassword_.c_str() : nullptr);
@@ -184,8 +188,7 @@ void WifiSetup::loop() {
   if (trialPending_) return;
 
   if (attempting_) {
-    // Name check: the status can still be that of the previous network for a moment.
-    if (up && WiFi.SSID() == trySsid_) onJoined();
+    if (up && gotAddress_ && WiFi.SSID() == trySsid_) onJoined();
     else if (now - attemptMs_ > ATTEMPT_MS) onAttemptFailed();
     else if (!up && WiFi.status() != WL_IDLE_STATUS && now - joinMs_ > REJOIN_MS) {
       joinMs_ = now;
@@ -193,7 +196,10 @@ void WifiSetup::loop() {
       WiFi.begin(trySsid_.c_str(), tryPassword_.length() ? tryPassword_.c_str() : nullptr);
     }
   } else if (connected_) {
-    if (!up) startAttempt(ssid_, password_);
+    if (!up) {
+      if (trial_ == TRIAL_OK) trial_ = TRIAL_NONE;  // no longer true
+      startAttempt(ssid_, password_);
+    }
   } else if (ssid_.length() && now - attemptMs_ > RETRY_MS && WiFi.softAPgetStationNum() == 0 &&
              WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
     // Joining can move the AP to another channel, so only retry while nobody is using it.
@@ -247,6 +253,8 @@ String WifiSetup::stateJson() const {
   o += apOn_ ? "true" : "false";
   o += ",\"apSsid\":";
   jsonText(o, AP_SSID);
+  o += ",\"apOld\":";      // still open with the previous password, until it stops
+  o += apOn_ && apStopPending_ && apInUse_ != apPassword_ ? "true" : "false";
   o += ",\"apDefault\":";
   o += apPassword_ == DEFAULT_AP_PASSWORD ? "true" : "false";
   o += ",\"unsaved\":";

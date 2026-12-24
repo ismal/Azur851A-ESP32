@@ -26,7 +26,7 @@ let amp, log, seq, requests, ramp, rampEnds, holdId, lastRx;
 const control = { offline: 0, stall: 0, delay: 0 };
 const balanced = {};
 const wifi = {
-  connected: false, connecting: false, ssid: '', ip: '', host: 'azur851a', ap: true, apSsid: 'CA851A',
+  connected: false, connecting: false, ssid: '', ip: '', host: 'azur851a', ap: true, apOld: false, apSsid: 'CA851A',
   apDefault: true, unsaved: false, trial: '', trialSsid: '', trialError: '',
 };
 let password = DEFAULT_PASSWORD, scanStarted = 0;
@@ -110,7 +110,7 @@ function settings(route, p) {
   }
   if (route === '/api/wifi/ap') {
     if (p.get('pass').length < 8) return [400, 'The password must have 8 to 63 plain characters.'];
-    password = p.get('pass'); wifi.apDefault = password === DEFAULT_PASSWORD;
+    password = p.get('pass'); wifi.apDefault = password === DEFAULT_PASSWORD; wifi.apOld = wifi.connected;
     return [200, 'OK'];
   }
   password = DEFAULT_PASSWORD;

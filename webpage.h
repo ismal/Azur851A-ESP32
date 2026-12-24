@@ -212,20 +212,32 @@ function toast(text){$('toast').textContent=text;clearTimeout(toastT);toastT=set
 const LATEST=['volume','bass','treble','balance'];  // only the newest value matters
 const form=o=>new URLSearchParams(Object.entries(o).filter(([,v])=>v!==undefined));
 const queue=[];let sending=false;
-function post(c,p={},first=false){
+const VOLUME=['volume','volstep','volup','voldown'];
+// On a slow connection taps must not pile up: at most three wait, for at most a second.
+// A stop goes first, and mute goes before any volume changes.
+function post(c,p={}){
   return new Promise(done=>{
     if(c==='volhold'&&sending)return done(false);
     const last=queue[queue.length-1];
     if(last&&last.c===c&&LATEST.includes(c)){last.done(null);last.p={...p,was:last.p.was};last.done=done;}
-    else queue[first?'unshift':'push']({c,p,done});
+    else{
+      if(c==='volstep'){
+        const steps=queue.filter(m=>m.c===c),back=steps.find(m=>m.p.v!==p.v);
+        if(back){queue.splice(queue.indexOf(back),1);back.done(null);return done(null);}  // one up, one down
+        if(steps.length>=3){toast('Slow connection. Some taps were skipped.');return done(false);}
+      }
+      const at=c==='volstop'?0:c==='mute'?queue.findIndex(m=>VOLUME.includes(m.c)):-1;
+      queue.splice(at<0?queue.length:at,0,{c,p,done,t:Date.now()});
+    }
     if(!sending)pump();
   });
 }
-function dropQueued(c){for(let i=queue.length;i--;)if(queue[i].c===c)queue.splice(i,1)[0].done(false);}
+function dropQueued(...names){for(let i=queue.length;i--;)if(names.includes(queue[i].c))queue.splice(i,1)[0].done(false);}
 async function pump(){
   sending=true;
   while(queue.length){
     const m=queue.shift();let ok=false;
+    if(m.c==='volstep'&&Date.now()-m.t>1000){toast('Slow connection. Some taps were skipped.');m.done(false);continue;}
     try{
       const r=await req('/api/cmd',{method:'POST',body:form({c:m.c,...m.p})},2000);
       ok=r.ok;if(!ok)toast(r.text);
@@ -250,12 +262,23 @@ function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+
 // Inputs
 for(let i=1;i<=7;i++){
   const b=document.createElement('button');b.id='in'+i;b.textContent=NAMES[i-1];
-  b.onclick=()=>post('input',{v:i});  // the ESP32 remembers balanced / unbalanced
+  b.onclick=()=>pickInput('input',{v:i},j=>j.input===i);  // the ESP32 remembers balanced / unbalanced
   $('inputs').appendChild(b);
 }
-$('bal').onclick=()=>post('input',{v:S.input,b:S.inputBalanced===1?0:1});
-$('inUp').onclick=()=>post('inputup');
-$('inDn').onclick=()=>post('inputdown');
+// "Balanced" is about the current input, so it has to wait until the amp has reported a
+// change of input. picking: how to recognise that, or until when to wait for it.
+let picking=null;
+async function pickInput(c,p,arrived){
+  const mine=picking={arrived,until:Infinity};$('bal').disabled=true;
+  const ok=await post(c,p);
+  mine.until=ok?Date.now()+2000:0;
+}
+$('bal').onclick=()=>{
+  if(picking)return;
+  const v=S.input,b=S.inputBalanced===1?0:1;
+  pickInput('input',{v,b},j=>j.input===v&&j.inputBalanced===b);
+};
+[['inUp','inputup'],['inDn','inputdown']].forEach(([id,c])=>$(id).onclick=()=>{const old=S.input;pickInput(c,{},j=>j.input!==old);});
 
 // Toggles
 // Remember what was asked for until the amp reports it, so that a quick second tap
@@ -347,7 +370,7 @@ function volButton(button,dir){
       // A start that is still waiting must not go out after the button was released.
       const i=queue.findIndex(m=>m.c===start);
       if(i>=0)queue.splice(i,1)[0].done(false);
-      else post('volstop',{id},true);
+      else post('volstop',{id});
     }
   };
   b.addEventListener('pointerup',e=>{if(e.pointerId===finger)end(true);});
@@ -401,7 +424,7 @@ function wRender(j){
   document.querySelectorAll('.apn').forEach(e=>e.textContent=j.apSsid);
   const rows=[['Network',j.connected?j.ssid:j.ssid?j.ssid+' (not connected)':'Not set up']];
   if(j.connected)rows.push(['Address','http://'+j.ip],['Name','http://'+j.host+'.local']);
-  rows.push([j.apSsid,(j.ap?'On':'Off')+(j.apDefault?', default password':'')]);
+  rows.push([j.apSsid,(j.ap?'On':'Off')+(j.apOld?', old password until it switches off':j.apDefault?', default password':'')]);
   const info=$('wInfo');info.textContent='';
   rows.forEach(([k,v])=>{const a=document.createElement('span');a.textContent=k;const b=document.createElement('span');b.textContent=v;info.append(a,b);});
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
@@ -409,8 +432,9 @@ function wRender(j){
   $('wWarn').hidden=!j.apDefault;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment.');
-    else if(j.trial==='ok'&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute.':''),'good');
+    else if(j.trial==='ok'&&j.connected&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute.':''),'good');
     else if(j.trial==='failed'&&!(first&&j.connected))wMsg(j.trialSsid+': '+j.trialError,'bad');
+    else if(!j.trial&&wPrevTrial)wMsg('');  // connected before, but not any more
     if(j.trial==='ok')$('wPass').value='';
     wPrevTrial=j.trial;
   }
@@ -445,6 +469,7 @@ $('wScan').onclick=async()=>{
     list.append(e);
   });
 };
+$('wSsid').oninput=()=>picked={};
 $('wF').onsubmit=async e=>{
   e.preventDefault();wPrevTrial='';
   const typed=$('wSsid').value,ssid=typed===picked.shown?picked.name:typed;
@@ -453,7 +478,7 @@ $('wF').onsubmit=async e=>{
 $('apF').onsubmit=async e=>{
   e.preventDefault();
   const key=$('apPass').value;
-  if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';wMsg('Password saved. If this device is on '+W.apSsid+', rejoin with the new password.','good');wPoll();}
+  if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';await wPoll();wMsg('Password saved. '+(W.apOld?W.apSsid+' still uses the old one until it switches off in a minute.':'If this device is on '+W.apSsid+', rejoin with the new password.'),'good');}
 };
 $('fReset').onclick=async()=>{
   if(!confirm('Erase the WiFi network, the '+W.apSsid+' password and all input names?'))return;
@@ -474,7 +499,7 @@ function seg(id,v){document.querySelectorAll('#'+id+' button').forEach(b=>press(
 
 // Only drag from a level that is certain, not from an old or changing one.
 function volUsable(yes){
-  if(!yes&&!$('volS').disabled)dropDrag();
+  if(!yes){if(!$('volS').disabled)dropDrag();dropQueued('volume');}
   $('volS').disabled=!yes;
 }
 
@@ -505,8 +530,10 @@ function render(j){
   TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||Date.now()-a.t>2000))delete asked[k];});
   for(let i=1;i<=7;i++){const b=$('in'+i);b.textContent=j.names[i-1]||NAMES[i-1];press(b,j.input===i);}
   const bal=$('bal');
-  bal.disabled=!(j.input===1||j.input===2);
-  press(bal,!bal.disabled&&j.inputBalanced===1);
+  if(picking&&(picking.arrived(j)||Date.now()>picking.until))picking=null;
+  const hasBal=j.input===1||j.input===2;
+  bal.disabled=!hasBal||!!picking;
+  press(bal,hasBal&&j.inputBalanced===1);
   press($('tape'),j.tape===1);$('tape').textContent=j.names[7]||NAMES[7];
 
   setSlider('bassS','bassV',j.bass,fmtTone);
@@ -563,7 +590,7 @@ async function poll(){
   if(offline){setText($('net'),'No connection to the ESP32');$('link').className='dot';}
 }
 setInterval(poll,1000);
-document.addEventListener('visibilitychange',()=>{poll();wPoll();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)dropQueued(...VOLUME);poll();wPoll();});
 poll();
 </script>
 </body></html>

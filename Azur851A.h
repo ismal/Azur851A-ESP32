@@ -38,6 +38,7 @@ public:
     uint32_t lastErrorMs = 0;
     uint32_t lastRxMs = 0;         // 0 = nothing received yet
     bool noReply = false;          // the amp stopped answering
+    bool answersStop = false;      // it has reported its volume in reply to a Volume Stop
     uint32_t pongs = 0;            // counts the replies to ping()
   };
 
@@ -84,6 +85,12 @@ public:
   static bool validInputName(const String& name);   // 1-8 plain characters
   bool setInputName(int input, const String& name); // 1..8, name must be valid
 
+  // Volume commands that depend on the current level must not wait in the queue, because
+  // the level can change meanwhile. These send right now, or return false if that is not
+  // possible at this instant (try again in the next loop, with the level of that moment).
+  bool setVolumeNow(int level);
+  bool volumeStopNow();
+
   // Queues a complete frame such as "#1,20,2" unchecked.
   bool sendRaw(const String& line);
 
@@ -98,6 +105,8 @@ private:
 
   bool send(uint8_t group, uint8_t number, const char* data = "", bool coalesce = false);
   bool enqueue(const String& line, bool quiet = false);
+  bool readyNow();
+  void transmit(const char* line, bool quiet);
   void handleLine(const char* line);
   // These return false for anything the amp wouldn't say.
   bool handleSetupReply(int number, const char* data);
@@ -114,12 +123,14 @@ private:
 
   char rxBuf_[RX_BUF_LEN];
   size_t rxLen_ = 0;
+  uint32_t rxMs_ = 0;                // last character received
 
   String txQueue_[TX_QUEUE_LEN];
   bool txQuiet_[TX_QUEUE_LEN];       // keep it out of the log
   uint8_t txHead_ = 0;
   uint8_t txCount_ = 0;
   uint32_t lastTxMs_ = 0;
+  bool reserved_ = false;            // the next turn is for setVolumeNow() or volumeStopNow()
 
   enum Link { LINK_IDLE, LINK_WAITING, LINK_PINGED } link_ = LINK_IDLE;
   uint32_t linkMs_ = 0;              // when the unanswered frame was sent

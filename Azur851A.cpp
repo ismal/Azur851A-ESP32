@@ -15,6 +15,7 @@ void Azur851A::loop() {
 
   while (port_->available()) {
     char c = (char)port_->read();
+    rxMs_ = millis();
     if (c == '#') {
       rxLen_ = 0;
       rxBuf_[rxLen_++] = c;
@@ -31,20 +32,47 @@ void Azur851A::loop() {
   }
 
   // Pace outgoing frames so the amp's parser is never flooded.
-  if (txCount_ > 0 && millis() - lastTxMs_ >= TX_GAP_MS) {
-    String& line = txQueue_[txHead_];
-    port_->print(line);
-    port_->print('\r');
-    if (logHandler_ && !txQuiet_[txHead_]) logHandler_(true, line.c_str());
+  if (txCount_ > 0 && !reserved_ && millis() - lastTxMs_ >= TX_GAP_MS) {
+    transmit(txQueue_[txHead_].c_str(), txQuiet_[txHead_]);
     txHead_ = (txHead_ + 1) % TX_QUEUE_LEN;
     txCount_--;
-    lastTxMs_ = millis();
-    if (link_ == LINK_IDLE) {
-      link_ = LINK_WAITING;
-      linkMs_ = lastTxMs_;
-    }
   }
+  reserved_ = false;
   checkLink();
+}
+
+void Azur851A::transmit(const char* line, bool quiet) {
+  port_->print(line);
+  port_->print('\r');
+  if (logHandler_ && !quiet) logHandler_(true, line);
+  lastTxMs_ = millis();
+  if (link_ == LINK_IDLE) {
+    link_ = LINK_WAITING;
+    linkMs_ = lastTxMs_;
+  }
+}
+
+// Not while a message from the amp is coming in: it may be a new volume.
+bool Azur851A::readyNow() {
+  if (!port_) return false;
+  const bool receiving = port_->available() || (rxLen_ > 0 && millis() - rxMs_ < TX_GAP_MS);
+  if (!receiving && millis() - lastTxMs_ >= TX_GAP_MS) return true;
+  reserved_ = true;
+  return false;
+}
+
+bool Azur851A::setVolumeNow(int level) {
+  if (!readyNow()) return false;
+  char line[12];
+  snprintf(line, sizeof(line), "#1,13,%02d", constrain(level, 0, 96));
+  transmit(line, false);
+  return true;
+}
+
+bool Azur851A::volumeStopNow() {
+  if (!readyNow()) return false;
+  transmit("#1,16,", false);
+  return true;
 }
 
 // Notices when the amp stops answering. A command that changes nothing may not be
@@ -328,7 +356,14 @@ bool Azur851A::handleUpdate(int number, const char* data) {
     case 13: return handleVolume(data);
     case 14: state_.volumeRamp = 1; state_.volumeFresh = false; return true;
     case 15: state_.volumeRamp = -1; state_.volumeFresh = false; return true;
-    case 16: state_.volumeRamp = 0; return handleVolume(data);
+    case 16:
+      if (!handleVolume(data)) {
+        state_.volumeFresh = false;  // it changed, but to what?
+        return false;
+      }
+      if (state_.volumeRamp == 0) state_.answersStop = true;  // there was nothing to stop
+      state_.volumeRamp = 0;
+      return true;
     case 17: return store(state_.balance, data, 0, 16);
     case 20: return store(state_.lcd, data, 0, 2);
     case 21: return store(state_.speakers, data, 0, 2);

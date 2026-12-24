@@ -49,7 +49,8 @@ void VolumeControl::forget() {
 // ---------------------------------------------------------------- finding it out
 
 // Volume Stop, followed by a question that is always answered. Replies come in order,
-// so if only the second one is answered, the amp doesn't report its level this way.
+// so if only the second one is answered, the first one got lost or the amp doesn't
+// report its level this way.
 bool VolumeControl::learn() {
   const Azur851A::State& s = amp_.state();
   if (!amp_.volumeStop()) return false;
@@ -60,6 +61,16 @@ bool VolumeControl::learn() {
   pongMs_ = 0;
   relearn_ = false;
   amp_.ping();
+  return true;
+}
+
+// Down, so that a lost Volume Stop can never make it louder.
+bool VolumeControl::nudge() {
+  if (!amp_.volumeDown()) return false;
+  amp_.volumeStop();
+  learn_ = LEARN_NUDGE;
+  learnMs_ = millis();
+  learnReports_ = amp_.state().volumeReports;
   return true;
 }
 
@@ -78,19 +89,15 @@ void VolumeControl::learnLoop() {
     else if (s.pongs != learnPongs_) pongMs_ = millis() | 1;
   }
 
-  if (s.volumeReports != learnReports_ && known(level)) {
-    if (learn_ == LEARN_STOP) stopMisses_ = 0;
+  if (s.volumeReports != learnReports_ && known(level) && (learn_ == LEARN_STOP || !amp_.sending())) {
+    nudged_ = learn_ != LEARN_STOP;
+    stopMissed_ = nudged_;  // if so, Volume Stop still gets one chance next time
     learn_ = LEARN_NO;
   } else if (learn_ == LEARN_STOP && pongMs_ && (int32_t)since(pongMs_) > (int32_t)STOP_REPLY_MS) {
-    // Nudge the volume, which is reported. Down, so that a lost Volume Stop can never
-    // make it louder. Not if the button was released in the meantime.
-    const bool nudge = !known(level) && wanted();
-    if (nudge && !amp_.volumeDown()) return;  // queue full, try again in the next loop
-    if (nudge) amp_.volumeStop();
-    learn_ = nudge ? LEARN_NUDGE : LEARN_NO;
-    learnMs_ = millis();
-    levelMs_ = millis();  // if there is a last report, it is the best there is
-    if (stopMisses_ < 255) stopMisses_++;
+    // No level. Not even the last one can be trusted now. If nobody is waiting for it
+    // (any more), leave it at that.
+    if (!wanted()) learn_ = LEARN_NO;
+    else if (stopMissed_ ? nudge() : learn()) stopMissed_ = true;
   } else if (learn_ == LEARN_NUDGE && since(learnMs_) > 600) {
     learn_ = LEARN_NUDGE_STOP;
     amp_.volumeStop();
@@ -110,48 +117,52 @@ void VolumeControl::drop() {
   holdDirection_ = 0;
 }
 
-bool VolumeControl::send(int level) {
-  int before;
-  if (!known(before)) before = -1;
-  level = constrain(level, 0, limit_);
-  if (!amp_.setVolume(level)) return false;  // queue full
+void VolumeControl::sent(int level, int before) {
   inFlight_ = true;
   elsewhere_ = false;
+  nudged_ = false;
   from_ = before;
   sent_ = level;
   sentMs_ = millis();
-  return true;
 }
 
-// Sends the change that is waiting, if it is time for it. False = the queue is full.
-bool VolumeControl::dispatch() {
-  if (learn_ != LEARN_NO) return true;
-
+// Works out the change that is waiting and sends it, both at the same instant.
+void VolumeControl::changeLoop() {
   const bool holdStep = holdDirection_ && since(stepMs_) >= STEP_MS;
-  if (inFlight_ || !(wantSet_ || wantSteps_ || holdStep)) return true;
+  if (learn_ != LEARN_NO || inFlight_ || !(wantSet_ || wantSteps_ || holdStep)) return;
 
   int level;
-  if (!known(level)) return learn();
-  if (since(levelMs_) > VERIFY_MS && stopMisses_ < 2) return learn();
+  if (!known(level) || since(levelMs_) > (stopMissed_ && !amp_.state().answersStop ? NUDGE_VERIFY_MS : VERIFY_MS)) {
+    learn();
+    return;
+  }
 
   int next;
-  if (wantSteps_) next = level + wantSteps_;
-  else if (wantSet_) {
-    if (level != was_) {  // changed in the meantime
+  if (wantSteps_) {
+    next = level + wantSteps_ + (nudged_ && level > 0 ? 1 : 0);  // that was at least one step down
+  } else if (wantSet_) {
+    const bool same = level == was_ || (nudged_ && level < was_ && level >= was_ - 2);
+    if (!same) {  // changed in the meantime
       wantSet_ = false;
-      return true;
+      return;
     }
     next = want_;
-  } else next = level + holdDirection_;
+  } else {
+    next = level + holdDirection_;
+  }
 
-  if (constrain(next, 0, limit_) != level && !send(next)) return false;
+  next = constrain(next, 0, limit_);
+  if (next != level) {
+    if (!amp_.setVolumeNow(next)) return;  // work it out again in the next loop
+    sent(next, level);
+  }
+  nudged_ = false;
   if (wantSteps_) wantSteps_ = 0;
   else if (wantSet_) wantSet_ = false;
   else {
     stepMs_ = millis();
     holdSteps_++;
   }
-  return true;
 }
 
 bool VolumeControl::set(int level) {
@@ -159,10 +170,15 @@ bool VolumeControl::set(int level) {
   drop();
   if (learn_ == LEARN_NUDGE || learn_ == LEARN_NUDGE_STOP) amp_.volumeStop();
   learn_ = LEARN_NO;
-  return send(level);
+  level = constrain(level, 0, limit_);
+  int before;
+  if (!known(before)) before = -1;
+  if (!amp_.setVolume(level)) return false;
+  sent(level, before);
+  return true;
 }
 
-bool VolumeControl::setFrom(int was, int level) {
+void VolumeControl::setFrom(int was, int level) {
   holdDirection_ = 0;
   if (!wantSet_) {  // otherwise it only moves the level that is already waiting
     wantSet_ = true;
@@ -170,24 +186,14 @@ bool VolumeControl::setFrom(int was, int level) {
   }
   want_ = constrain(level, 0, limit_);
   wantMs_ = millis();
-  if (dispatch()) return true;
-  wantSet_ = false;
-  return false;
 }
 
-bool VolumeControl::step(int direction) {
+void VolumeControl::step(int direction) {
   direction = constrain(direction, -1, 1);
-  if (direction == 0) return true;
+  if (direction == 0) return;
   wantMs_ = millis();
-  if (wantSet_) {
-    want_ = constrain(want_ + direction, 0, limit_);
-    return true;
-  }
-  const int before = wantSteps_;
-  wantSteps_ = constrain(wantSteps_ + direction, -3, 3);
-  if (dispatch()) return true;
-  wantSteps_ = before;
-  return false;
+  if (wantSet_) want_ = constrain(want_ + direction, 0, limit_);
+  else wantSteps_ = constrain(wantSteps_ + direction, -3, 3);
 }
 
 void VolumeControl::holdStart(int direction, int id) {
@@ -199,6 +205,7 @@ void VolumeControl::holdStart(int direction, int id) {
 }
 
 void VolumeControl::holdKeepAlive(int id) {
+  expire();  // it may be too late
   if (holdDirection_ && id == holdId_) keepAliveMs_ = millis();
 }
 
@@ -206,24 +213,37 @@ void VolumeControl::holdEnd(int id) {
   if (id == 0 || id == holdId_) holdDirection_ = 0;
 }
 
-void VolumeControl::holdLoop() {
+void VolumeControl::expire() {
   if (since(keepAliveMs_) > KEEPALIVE_MS || (holdDirection_ > 0 && holdSteps_ >= MAX_HOLD_UP_STEPS)) holdDirection_ = 0;
+  if (since(wantMs_) > WANT_MS) {
+    wantSet_ = false;
+    wantSteps_ = 0;
+  }
 }
 
-// Turned above the limit from the front panel or IR remote: pull it back down, or to
-// the lower level that was asked for in the meantime.
+// Turned above the limit from the front panel or IR remote: stop it, and if it is still
+// above the limit at the moment of sending, pull it back down.
 void VolumeControl::limitLoop() {
   const Azur851A::State& s = amp_.state();
-  if (!s.volumeFresh || s.volume <= limit_ || since(limitMs_) < 1000) return;
-  const int target = inFlight_ ? sent_ : limit_;
-  if (!amp_.volumeStop() || !send(target)) return;  // queue full, try again in the next loop
-  limitMs_ = millis();
-  learn_ = LEARN_NO;
+  if (inFlight_) return;  // a lower level is already on its way
+  if (!s.volumeFresh || s.volume <= limit_) {
+    limitStopped_ = false;
+    return;
+  }
   drop();
+  if (since(limitMs_) < 1000) return;
+  if (!limitStopped_) {
+    limitStopped_ = amp_.volumeStopNow();
+  } else if (amp_.setVolumeNow(limit_)) {
+    sent(limit_, s.volume);
+    limitStopped_ = false;
+    limitMs_ = millis();
+    learn_ = LEARN_NO;
+  }
 }
 
 void VolumeControl::loop() {
-  Azur851A::State& s = amp_.state();
+  const Azur851A::State& s = amp_.state();
 
   if (s.volumeReports - seenReports_ > 16) seenReports_ = s.volumeReports - 16;
   while (seenReports_ != s.volumeReports) {
@@ -249,15 +269,11 @@ void VolumeControl::loop() {
       relearn_ = true;
     }
   }
-  if ((wantSet_ || wantSteps_) && since(wantMs_) > WANT_MS) {
-    wantSet_ = false;
-    wantSteps_ = 0;
-  }
 
+  expire();  // before anything that would act on it
   learnLoop();
-  holdLoop();
   limitLoop();
-  dispatch();
+  changeLoop();
 }
 
 const char* VolumeControl::sendRaw(String line) {

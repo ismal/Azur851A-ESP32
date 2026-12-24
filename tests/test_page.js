@@ -144,6 +144,43 @@ const tests = {
     p.$('mute').fire('click'); p.$('mute').fire('click'); release(); await p.settle(); release(); await p.settle();
     check('on, then off', p.sent('mute').map(c => c.v).join() === '1,0');
   },
+  async 'taps don\'t pile up on a slow connection, and mute goes first'() {
+    const p = new Page(url => url === '/api/cmd' ? new Promise(r => p.context.setTimeout(() => r([200, 'OK']), 900)) : null); await p.run(2000);
+    for (let i = 0; i < 6; i++) { p.$('volUp').fire('pointerdown'); await p.run(60); p.$('volUp').fire('pointerup'); await p.run(60); }
+    p.$('mute').fire('click'); p.$('mute').fire('click'); await p.run(8000);
+    const c = p.commands.map(x => x.c);
+    check('mute second and third', c[1] === 'mute' && c[2] === 'mute' && p.commands[1].v === '1' && p.commands[2].v === '0');
+    check('old taps dropped', c.filter(x => x === 'volstep').length <= 2);
+  },
+  async 'waiting volume changes are dropped when the page is hidden'() {
+    const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000);
+    p.$('inUp').fire('click'); await p.settle(); p.$('volUp').fire('pointerdown'); p.$('volUp').fire('pointerup');
+    p.document.hidden = true; p.document.fire('visibilitychange'); release(); await p.run(500); check('dropped', p.commands.length === 1);
+  },
+  async 'plus and minus cancel each other while waiting'() {
+    const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000); p.$('inUp').fire('click'); await p.settle();
+    for (const b of ['volUp', 'volUp', 'volDn']) { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); }
+    release(); await p.settle(); release(); await p.run(100); check('one left', p.sent('volstep').map(c => c.v).join() === '1');
+  },
+  async 'a waiting drag is dropped when the level becomes uncertain'() {
+    const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000); p.$('mute').fire('click'); await p.settle();
+    p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 200); p.state.volTarget = -1; await p.run(1100);
+    p.state.volTarget = 50; release(); await p.run(1500); check('dropped', !p.sent('volume').length);
+  },
+  async 'balanced is about the input that was just chosen'() {
+    const p = new Page(); await p.run(2000); check('enabled', !p.$('bal').disabled);
+    p.$('inputs').children[1].fire('click'); p.$('bal').fire('click'); await p.run(1500); check('waits', p.$('bal').disabled && p.sent('input').length === 1);
+    p.state.input = 2; await p.run(1100); p.$('bal').fire('click'); p.$('bal').fire('click'); await p.run(100);
+    check('input 2, once', JSON.stringify(p.sent('input')[1]) === '{"c":"input","v":"2","b":"1"}' && p.sent('input').length === 2);
+    await p.run(4000); check('not for ever', !p.$('bal').disabled);
+  },
+  async 'no message about a connection that is gone'() {
+    const p = new Page(); Object.assign(p.wifi, { trial: 'ok', trialSsid: 'Home', connected: false, ip: '', ap: true }); p.$('wifiC').open = true; await p.run(2500);
+    check('nothing', p.$('wMsg').textContent === '');
+    Object.assign(p.wifi, { trial: 'running' }); await p.run(2500); Object.assign(p.wifi, { trial: 'ok', connected: true, ip: '1.2.3.4' }); await p.run(2500);
+    check('connected', p.$('wMsg').textContent.startsWith('Connected to Home')); Object.assign(p.wifi, { trial: '', connected: false }); await p.run(2500);
+    check('gone', p.$('wMsg').textContent === '');
+  },
   async 'a network that was not saved is mentioned, also on a new page'() {
     const p = new Page(); await p.run(2500); check('hidden', p.$('wLost').hidden === true);
     const q = new Page(); Object.assign(q.wifi, { trial: 'ok', unsaved: true }); q.$('wifiC').open = true; await q.run(2500); check('shown', q.$('wLost').hidden === false);
@@ -152,8 +189,8 @@ const tests = {
     const p = new Page(url => url === '/api/wifi/scan' ? [200, JSON.stringify({ networks: [{ s: 'My\nWiFi', r: -50, e: 1 }] })] : null); await p.run(2000);
     p.$('uKey').value = 'cambridge-audio'; await p.$('uF').fire('submit'); await p.$('wScan').fire('click');
     p.$('wList').children[0].fire('click'); p.$('wPass').value = 'password1'; await p.$('wF').fire('submit');
-    p.$('wSsid').value = 'Other'; await p.$('wF').fire('submit');
-    check('both names', p.commands.filter(c => c.url === '/api/wifi/connect').map(c => c.ssid).join('|') === 'My\nWiFi|Other');
+    p.$('wSsid').value = 'MyWiFi'; p.$('wSsid').fire('input'); await p.$('wF').fire('submit');
+    check('both names', p.commands.filter(c => c.url === '/api/wifi/connect').map(c => c.ssid).join('|') === 'My\nWiFi|MyWiFi');
   },
 };
 

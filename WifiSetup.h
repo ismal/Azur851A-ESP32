@@ -55,6 +55,7 @@ private:
   bool connected_ = false;
   bool wasConnected_ = false;
   bool unsaved_ = false;
+  volatile bool gotAddress_ = false;  // since the start of this attempt; set by the WiFi task
   bool apOn_ = false;
   bool apWanted_ = false;             // on, or should be
   bool apRestartPending_ = false;
