@@ -277,7 +277,7 @@ void handleCommand() {
 
   bool queued = true;  // false = refused, too many commands waiting for the amp
   if (c == "power") queued = amp.setPower(v != 0);
-  else if (c == "mute") queued = amp.setMute(v != 0);
+  else if (c == "mute") queued = volume.setMute(v != 0);
   else if (c == "volume") {
     // "was" is the level the sender is changing from. If the volume has changed since,
     // for example at the amp itself, the new level could be a jump, or louder instead
@@ -333,7 +333,9 @@ void handleCommand() {
     if (queued) onAmpInputName(input, name);
   }
   else if (c == "raw") {
-    if (const char* error = volume.sendRaw(server.arg("s"))) return badRequest(error);
+    const char* error = volume.sendRaw(server.arg("s"));
+    queued = error != VolumeControl::BUSY;
+    if (error && queued) return badRequest(error);
   }
   else return badRequest("Unknown command");
 

@@ -8,7 +8,7 @@ enum wl_status_t { WL_IDLE_STATUS = 0, WL_NO_SSID_AVAIL = 1, WL_CONNECTED = 3, W
 #define WIFI_SCAN_FAILED (-2)
 #define WIFI_AUTH_OPEN 0
 #define WIFI_OFF 0
-enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_GOT_IP };
+enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_GOT_IP, ARDUINO_EVENT_WIFI_STA_DISCONNECTED };
 struct arduino_event_info_t {};
 
 struct Radio {
@@ -21,11 +21,13 @@ struct Radio {
   uint32_t since = 0;
   bool busy = false;
   wl_status_t state = WL_DISCONNECTED;
-  std::function<void(arduino_event_id_t, arduino_event_info_t)> gotIp;
+  std::function<void(arduino_event_id_t, arduino_event_info_t)> gotIp, gone;
+  uint32_t lateAddress = 0;                // a message about the old connection that is still to come
   uint32_t downAt = 0;                     // like the real one, disconnecting takes a moment
 
   void tick() {
-    if (downAt && millis() >= downAt) { downAt = 0; joined = ""; state = WL_DISCONNECTED; }
+    if (downAt && millis() >= downAt) { downAt = 0; joined = ""; state = WL_DISCONNECTED; if (gone) gone(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {}); }
+    if (lateAddress && millis() >= lateAddress) { lateAddress = 0; if (gotIp) gotIp(ARDUINO_EVENT_WIFI_STA_GOT_IP, {}); }
     if (busy && millis() - since > 1500) {
       if (!air.count(wanted)) { state = WL_NO_SSID_AVAIL; busy = false; }
       else if (air[wanted] != password) { state = WL_DISCONNECTED; busy = false; }
@@ -44,7 +46,7 @@ struct Radio {
   IPAddress localIP() const { return {}; }
   int softAPgetStationNum() { return clients; }
   void begin(const char* s, const char* p) { wanted = s; password = p ? p : ""; since = millis(); busy = true; begins++; }
-  void onEvent(std::function<void(arduino_event_id_t, arduino_event_info_t)> f, arduino_event_id_t) { gotIp = f; }
+  void onEvent(std::function<void(arduino_event_id_t, arduino_event_info_t)> f, arduino_event_id_t e) { (e == ARDUINO_EVENT_WIFI_STA_GOT_IP ? gotIp : gone) = f; }
   void disconnect() { busy = false; if (state == WL_CONNECTED) { downAt = millis() + 100; if (downAt == 0) downAt = 1; } else state = WL_DISCONNECTED; }
   wl_status_t status() const { return state; }
   String SSID() { return joined; }

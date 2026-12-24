@@ -25,7 +25,9 @@ bool VolumeControl::currentLevel(int& level) const {
 }
 
 void VolumeControl::handleReport(int level) {
-  levelMs_ = millis();
+  reportMs_ = millis();
+  rising_ = level > lastLevel_;
+  lastLevel_ = level;
   if (!inFlight_) return;
   if (level == sent_) {
     inFlight_ = false;
@@ -64,13 +66,15 @@ bool VolumeControl::learn() {
   return true;
 }
 
-// Down, so that a lost Volume Stop can never make it louder.
+// Down, so that a lost Volume Stop can never make it louder. Doesn't wait in the queue,
+// so it can't happen after the button was released.
 bool VolumeControl::nudge() {
-  if (!amp_.volumeDown()) return false;
-  amp_.volumeStop();
+  if (!amp_.nudgeDownNow()) return false;
   learn_ = LEARN_NUDGE;
   learnMs_ = millis();
-  learnReports_ = amp_.state().volumeReports;
+  learnStops_ = amp_.state().stopReports;
+  if (!known(nudgedFrom_)) nudgedFrom_ = -1;
+  stoppedAgain_ = false;
   return true;
 }
 
@@ -89,22 +93,21 @@ void VolumeControl::learnLoop() {
     else if (s.pongs != learnPongs_) pongMs_ = millis() | 1;
   }
 
-  if (s.volumeReports != learnReports_ && known(level) && (learn_ == LEARN_STOP || !amp_.sending())) {
-    nudged_ = learn_ != LEARN_STOP;
-    stopMissed_ = nudged_;  // if so, Volume Stop still gets one chance next time
+  if (known(level) && (learn_ == LEARN_STOP ? s.volumeReports != learnReports_ : s.stopReports != learnStops_)) {
+    stopMissed_ = learn_ == LEARN_NUDGE;  // if so, Volume Stop still gets one chance next time
     learn_ = LEARN_NO;
   } else if (learn_ == LEARN_STOP && pongMs_ && (int32_t)since(pongMs_) > (int32_t)STOP_REPLY_MS) {
     // No level. Not even the last one can be trusted now. If nobody is waiting for it
     // (any more), leave it at that.
     if (!wanted()) learn_ = LEARN_NO;
     else if (stopMissed_ ? nudge() : learn()) stopMissed_ = true;
-  } else if (learn_ == LEARN_NUDGE && since(learnMs_) > 600) {
-    learn_ = LEARN_NUDGE_STOP;
-    amp_.volumeStop();
+  } else if (learn_ == LEARN_NUDGE && !stoppedAgain_ && since(learnMs_) > STOP_REPLY_MS) {
+    stoppedAgain_ = amp_.volumeStopNow();
   } else if (since(learnMs_) > REPLY_MS) {  // no answer, give up
     learn_ = LEARN_NO;
     forget();
     drop();
+    failed();
     amp_.volumeStop();
   }
 }
@@ -117,10 +120,15 @@ void VolumeControl::drop() {
   holdDirection_ = 0;
 }
 
+// The change that was asked for didn't happen.
+void VolumeControl::failed() {
+  unmute_ = false;
+}
+
 void VolumeControl::sent(int level, int before) {
   inFlight_ = true;
   elsewhere_ = false;
-  nudged_ = false;
+  nudgedFrom_ = -1;
   from_ = before;
   sent_ = level;
   sentMs_ = millis();
@@ -132,18 +140,20 @@ void VolumeControl::changeLoop() {
   if (learn_ != LEARN_NO || inFlight_ || !(wantSet_ || wantSteps_ || holdStep)) return;
 
   int level;
-  if (!known(level) || since(levelMs_) > (stopMissed_ && !amp_.state().answersStop ? NUDGE_VERIFY_MS : VERIFY_MS)) {
+  if (!known(level) || since(amp_.state().volumeMs) > (stopMissed_ && !amp_.state().answersStop ? NUDGE_VERIFY_MS : VERIFY_MS)) {
     learn();
     return;
   }
 
+  // If finding out the level turned it down a step or two, count from where it was.
+  const int base = nudgedFrom_ > level && nudgedFrom_ <= level + 2 ? nudgedFrom_ : level;
   int next;
   if (wantSteps_) {
-    next = level + wantSteps_ + (nudged_ && level > 0 ? 1 : 0);  // that was at least one step down
+    next = base + wantSteps_;
   } else if (wantSet_) {
-    const bool same = level == was_ || (nudged_ && level < was_ && level >= was_ - 2);
-    if (!same) {  // changed in the meantime
+    if (base != was_) {  // changed in the meantime
       wantSet_ = false;
+      failed();
       return;
     }
     next = want_;
@@ -156,7 +166,7 @@ void VolumeControl::changeLoop() {
     if (!amp_.setVolumeNow(next)) return;  // work it out again in the next loop
     sent(next, level);
   }
-  nudged_ = false;
+  nudgedFrom_ = -1;
   if (wantSteps_) wantSteps_ = 0;
   else if (wantSet_) wantSet_ = false;
   else {
@@ -167,13 +177,14 @@ void VolumeControl::changeLoop() {
 
 bool VolumeControl::set(int level) {
   // Doesn't depend on the current level, so it doesn't have to wait for anything.
-  drop();
-  if (learn_ == LEARN_NUDGE || learn_ == LEARN_NUDGE_STOP) amp_.volumeStop();
-  learn_ = LEARN_NO;
   level = constrain(level, 0, limit_);
   int before;
   if (!known(before)) before = -1;
-  if (!amp_.setVolume(level)) return false;
+  if (learn_ == LEARN_NUDGE) amp_.volumeStop();
+  if (!amp_.setVolume(level)) return false;  // and leave everything else as it is
+  drop();
+  learn_ = LEARN_NO;
+  limiting_ = false;
   sent(level, before);
   return true;
 }
@@ -215,31 +226,47 @@ void VolumeControl::holdEnd(int id) {
 
 void VolumeControl::expire() {
   if (since(keepAliveMs_) > KEEPALIVE_MS || (holdDirection_ > 0 && holdSteps_ >= MAX_HOLD_UP_STEPS)) holdDirection_ = 0;
-  if (since(wantMs_) > WANT_MS) {
+  if ((wantSet_ || wantSteps_) && since(wantMs_) > WANT_MS) {
     wantSet_ = false;
     wantSteps_ = 0;
+    failed();
   }
 }
 
-// Turned above the limit from the front panel or IR remote: stop it, and if it is still
-// above the limit at the moment of sending, pull it back down.
+// Turned above the limit from the front panel or IR remote. First turn it down a little:
+// the right direction in any case, and it makes the amp report where it is now. Only if
+// that is still above the limit, and nobody is turning it down already, set the limit.
 void VolumeControl::limitLoop() {
-  const Azur851A::State& s = amp_.state();
-  if (inFlight_) return;  // a lower level is already on its way
-  if (!s.volumeFresh || s.volume <= limit_) {
-    limitStopped_ = false;
-    return;
-  }
-  drop();
-  if (since(limitMs_) < 1000) return;
-  if (!limitStopped_) {
-    limitStopped_ = amp_.volumeStopNow();
-  } else if (amp_.setVolumeNow(limit_)) {
-    sent(limit_, s.volume);
-    limitStopped_ = false;
-    limitMs_ = millis();
+  int level;
+  const bool certain = known(level);
+  if (amp_.state().volumeFresh && level > limit_ && !inFlight_ && !limiting_) {
+    limiting_ = true;
+    limitNudges_ = 0;
     learn_ = LEARN_NO;
   }
+  if (!limiting_ || learn_ != LEARN_NO) return;
+  drop();
+
+  if (certain && limitNudges_ > 0 && level <= limit_) {
+    limiting_ = false;
+  } else if (!certain || limitNudges_ == 0 || since(amp_.state().volumeMs) > VERIFY_MS) {
+    if (limitNudges_ >= 5) limiting_ = false;  // it doesn't say where it is
+    else if (nudge()) limitNudges_++;
+  } else if (rising_ || since(reportMs_) >= SETTLE_MS) {
+    if (!amp_.setVolumeNow(limit_)) return;
+    sent(limit_, level);
+    limiting_ = false;
+  }
+}
+
+bool VolumeControl::setMute(bool on) {
+  if (!on && !settled()) return unmute_ = true;
+  unmute_ = false;
+  return amp_.setMute(on);
+}
+
+void VolumeControl::unmuteLoop() {
+  if (unmute_ && settled() && amp_.setMute(false)) unmute_ = false;
 }
 
 void VolumeControl::loop() {
@@ -254,8 +281,9 @@ void VolumeControl::loop() {
   // The amp stopped answering: whatever was going on is over.
   if (s.noReply && !wasLost_) {
     drop();
-    inFlight_ = relearn_ = false;
+    inFlight_ = relearn_ = limiting_ = false;
     learn_ = LEARN_NO;
+    failed();
   }
   wasLost_ = s.noReply;
 
@@ -265,6 +293,7 @@ void VolumeControl::loop() {
     // find out what the level is now.
     if (elsewhere_ || s.volume != sent_) {
       holdDirection_ = 0;
+      failed();
       forget();
       relearn_ = true;
     }
@@ -274,7 +303,10 @@ void VolumeControl::loop() {
   learnLoop();
   limitLoop();
   changeLoop();
+  unmuteLoop();
 }
+
+const char* const VolumeControl::BUSY = "Too many commands waiting, try again.";
 
 const char* VolumeControl::sendRaw(String line) {
   line.trim();
@@ -299,8 +331,9 @@ const char* VolumeControl::sendRaw(String line) {
       if (n < 1 || n > 2 || !isdigit((unsigned char)d[0]) || (n == 2 && !isdigit((unsigned char)d[1])))
         return "Volume must be 00 to 96.";
       if (atoi(d) > 96) return "Volume must be 00 to 96.";
-      return set(atoi(d)) ? nullptr : "Too many commands waiting, try again.";
+      return set(atoi(d)) ? nullptr : BUSY;
     }
+    if (number == 12 && (c[6] == '0' || c[6] == '1') && c[7] == '\0') return setMute(c[6] == '1') ? nullptr : BUSY;
   }
-  return amp_.sendRaw(line) ? nullptr : "Too many commands waiting, try again.";
+  return amp_.sendRaw(line) ? nullptr : BUSY;
 }

@@ -56,6 +56,9 @@ void testRemembering() {
   // A wrong new password for the network it is on: the old connection doesn't count as success
   { fresh(); WifiSetup w; setUpHome(w); std::string before = flash.data["net/sta"]; w.connectTo("Home", "wrongpass1"); run(w, 2);
     CHECK(says(w, "\"trial\":\"running\"")); run(w, 25); CHECK(says(w, "\"trial\":\"failed\"")); CHECK(flash.data["net/sta"] == before); }
+  // The same, while a message about the old connection comes in late
+  for (int late = 400; late < 3000; late += late < 800 ? 10 : 200) { fresh(); WifiSetup w; setUpHome(w); std::string before = flash.data["net/sta"]; w.connectTo("Home", "wrongpass1");
+    WiFi.lateAddress = fakeMs + late; run(w, 28); CHECK(says(w, "\"trial\":\"failed\"")); CHECK(flash.data["net/sta"] == before); }
   // Saving fails: works for now, tells the user, and keeps what was saved before
   { std::string before = flash.data["net/sta"]; WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WiFi.air["Other"] = "otherpass"; WifiSetup w; w.begin(); run(w, 5);
     flash.broken = true; w.connectTo("Other", "otherpass"); run(w, 5); CHECK(w.connected() && says(w, "\"unsaved\":true") && w.unsaved());
@@ -91,6 +94,9 @@ void testReconnecting() {
 }
 
 void testNetworkNames() {
+  // No old results while the radio is busy joining
+  { fresh(); WifiSetup w; w.begin(); WiFi.scan = 1; WiFi.found = "Old"; w.connectTo("Home", "homepass1"); CHECK(w.scanJson(true).s.find("\"busy\":true") != std::string::npos);
+    CHECK(w.scanJson(true).s.find("Old") == std::string::npos); }
   fresh(); WifiSetup w; w.begin(); WiFi.scan = 1;
   WiFi.found = "a\"b\\c\x01\xc3\xa9"; CHECK(w.scanJson(false).s.find("\"s\":\"a\\\"b\\\\c\\u0001\xc3\xa9\"") != std::string::npos);
 }

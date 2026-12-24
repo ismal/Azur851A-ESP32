@@ -7,6 +7,7 @@ static const uint32_t REJOIN_MS    = 6000;   // retry within an attempt
 static const uint32_t RETRY_MS     = 30000;  // pause between attempts while the AP is open
 static const uint32_t AP_LINGER_MS = 60000;  // keep the AP after a successful setup so the page can show the new address
 static const uint32_t AP_RETRY_MS  = 5000;   // pause before trying to start the AP again
+static const uint32_t STABLE_MS    = 1000;   // a connection counts after this long, see loop()
 static const uint32_t REPLY_MS     = 500;    // let the HTTP reply out before the network changes
 
 // SSIDs may be UTF-8, so bytes above 0x7E pass through unchanged.
@@ -88,9 +89,8 @@ void WifiSetup::begin() {
   loadNetwork();
   apPassword_ = prefs_.getString("appass", DEFAULT_AP_PASSWORD);
 
-  // After disconnecting, the status can still say "connected" for a moment. With the same
-  // network and a new, wrong password that would look like success, so wait for this too.
   WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t) { gotAddress_ = true; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+  WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t) { gotAddress_ = false; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   WiFi.persistent(false);         // this class remembers the network itself
   WiFi.setAutoReconnect(false);   // and reconnects itself
   WiFi.setHostname(HOSTNAME);
@@ -125,7 +125,7 @@ void WifiSetup::startAttempt(const String& ssid, const String& password) {
   attempting_ = true;
   connected_ = false;
   gotAddress_ = false;
-  attemptMs_ = joinMs_ = millis();
+  attemptMs_ = joinMs_ = downMs_ = millis();
   Serial.printf("Connecting to WiFi '%s'\n", trySsid_.c_str());
   WiFi.begin(trySsid_.c_str(), tryPassword_.length() ? tryPassword_.c_str() : nullptr);
 }
@@ -188,7 +188,12 @@ void WifiSetup::loop() {
   if (trialPending_) return;
 
   if (attempting_) {
-    if (up && gotAddress_ && WiFi.SSID() == trySsid_) onJoined();
+    // Disconnecting takes a moment, in which the status and even a late message can still
+    // be about the previous connection. With the same network and a new, wrong password
+    // that would look like success, so the connection must also last.
+    const bool joined = up && gotAddress_ && WiFi.SSID() == trySsid_;
+    if (!joined) downMs_ = millis();
+    if (joined && millis() - downMs_ > STABLE_MS) onJoined();
     else if (now - attemptMs_ > ATTEMPT_MS) onAttemptFailed();
     else if (!up && WiFi.status() != WL_IDLE_STATUS && now - joinMs_ > REJOIN_MS) {
       joinMs_ = now;
@@ -271,8 +276,9 @@ String WifiSetup::stateJson() const {
 
 String WifiSetup::scanJson(bool start) {
   int n = WiFi.scanComplete();
-  // The radio can't scan while it is joining a network.
-  if (start && n != WIFI_SCAN_RUNNING && !attempting_ && !trialPending_) {
+  // The radio can't scan while it is joining a network. Don't pass off old results as new.
+  if (start && (attempting_ || trialPending_)) return "{\"scanning\":false,\"failed\":true,\"busy\":true,\"networks\":[]}";
+  if (start && n != WIFI_SCAN_RUNNING) {
     WiFi.scanNetworks(true);
     n = WiFi.scanComplete();
   }

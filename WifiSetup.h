@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include <Preferences.h>
+#include <atomic>
 
 // Keeps the ESP32 reachable:
 //  - no network chosen yet: runs its own access point (AP_SSID)
@@ -55,7 +56,8 @@ private:
   bool connected_ = false;
   bool wasConnected_ = false;
   bool unsaved_ = false;
-  volatile bool gotAddress_ = false;  // since the start of this attempt; set by the WiFi task
+  std::atomic<bool> gotAddress_{false};  // since the start of this attempt; set by the WiFi task
+  uint32_t downMs_ = 0;               // last time that this attempt had no connection
   bool apOn_ = false;
   bool apWanted_ = false;             // on, or should be
   bool apRestartPending_ = false;

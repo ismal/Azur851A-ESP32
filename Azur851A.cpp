@@ -31,6 +31,8 @@ void Azur851A::loop() {
     }
   }
 
+  emptyMs_ = millis();
+
   // Pace outgoing frames so the amp's parser is never flooded.
   if (txCount_ > 0 && !reserved_ && millis() - lastTxMs_ >= TX_GAP_MS) {
     transmit(txQueue_[txHead_].c_str(), txQuiet_[txHead_]);
@@ -72,6 +74,13 @@ bool Azur851A::setVolumeNow(int level) {
 bool Azur851A::volumeStopNow() {
   if (!readyNow()) return false;
   transmit("#1,16,", false);
+  return true;
+}
+
+bool Azur851A::nudgeDownNow() {
+  if (!readyNow()) return false;
+  transmit("#1,15,", false);
+  transmit("#1,16,", false);  // at once, so that nothing can get in between
   return true;
 }
 
@@ -323,6 +332,7 @@ bool Azur851A::handleVolume(const char* data) {
   if (end == data || *end != '\0' || level < 0 || level > 96) return false;
   state_.volume = level;
   state_.volumeFresh = true;
+  state_.volumeMs = emptyMs_;
   state_.volumeReports++;
   state_.recentLevels[state_.volumeReports % 16] = level;
   return true;
@@ -363,6 +373,7 @@ bool Azur851A::handleUpdate(int number, const char* data) {
       }
       if (state_.volumeRamp == 0) state_.answersStop = true;  // there was nothing to stop
       state_.volumeRamp = 0;
+      state_.stopReports++;
       return true;
     case 17: return store(state_.balance, data, 0, 16);
     case 20: return store(state_.lcd, data, 0, 2);

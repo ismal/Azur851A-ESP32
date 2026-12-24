@@ -13,6 +13,7 @@
 //  - If that report is more than a moment old, the amp is asked first. It has no command
 //    for that, but answers Volume Stop with its level. If it doesn't, the volume is
 //    turned down a little, which is reported. An old level is never used.
+//  - Unmuting waits until a volume change that was asked for before it is confirmed.
 class VolumeControl {
 public:
   VolumeControl(Azur851A& amp, int limit) : amp_(amp), limit_(limit) {}
@@ -28,11 +29,15 @@ public:
   void holdKeepAlive(int id = 0);
   void holdEnd(int id = 0);   // 0 = whoever started it
 
+  // Unmuting waits for volume changes that are on their way. If they fail, the amp stays muted.
+  bool setMute(bool on);      // false = refused, too many commands are waiting
+
   // The volume, including changes that are on their way. False = not known for certain.
   bool currentLevel(int& level) const;
 
   // Sends a raw frame such as "#1,13,20", but not around the volume limit.
-  // Returns nullptr when accepted, otherwise a message for the user.
+  // Returns nullptr when accepted, otherwise a message for the user, or BUSY.
+  static const char* const BUSY;
   const char* sendRaw(String line);
 
   void loop();  // call right after the loop() of the amp
@@ -41,12 +46,15 @@ private:
   bool known(int& level) const;
   void sent(int level, int before);
   bool wanted() const { return wantSet_ || wantSteps_ || holdDirection_; }
+  bool settled() const { return !(wantSet_ || wantSteps_ || inFlight_ || limiting_); }
   void drop();
+  void failed();
   void forget();
   bool learn();
   bool nudge();
   void learnLoop();
   void expire();
+  void unmuteLoop();
   void limitLoop();
   void changeLoop();
   void handleReport(int level);
@@ -57,6 +65,7 @@ private:
   static const uint32_t STOP_REPLY_MS = 300;  // and answer Volume Stop within this time
   static const uint32_t VERIFY_MS = 500;      // ask again if the last report is older
   static const uint32_t NUDGE_VERIFY_MS = 2000;  // the same, if this amp never answers Volume Stop
+  static const uint32_t SETTLE_MS = 150;      // the limiter first looks this long if the volume is going down
   static const uint32_t WANT_MS = 3000;       // a change that had to wait longer is dropped
   static const int MAX_HOLD_UP_STEPS = 30;    // one hold can't raise the volume further than this
 
@@ -84,17 +93,22 @@ private:
   uint32_t stepMs_ = 0;
 
   // Finding out the level
-  enum Learn { LEARN_NO, LEARN_STOP, LEARN_NUDGE, LEARN_NUDGE_STOP } learn_ = LEARN_NO;
+  enum Learn { LEARN_NO, LEARN_STOP, LEARN_NUDGE } learn_ = LEARN_NO;
   uint32_t learnMs_ = 0;
-  uint32_t learnReports_ = 0, learnPongs_ = 0;
+  uint32_t learnReports_ = 0, learnStops_ = 0, learnPongs_ = 0;
+  bool stoppedAgain_ = false;
   uint32_t pongMs_ = 0;           // when the second question was answered, 0 = not yet
   bool relearn_ = false;          // find out the level as soon as there is room in the queue
-  bool nudged_ = false;           // the volume was turned down a little to find out the level
+  int nudgedFrom_ = -1;           // the level before it was turned down a little to find out, -1 = unknown or not
   bool stopMissed_ = false;       // Volume Stop wasn't answered the last time
 
   uint32_t seenReports_ = 0;
-  uint32_t levelMs_ = 0;          // last report
-  uint32_t limitMs_ = 0;
-  bool limitStopped_ = false;     // Volume Stop was sent, the limit comes next
+  uint32_t reportMs_ = 0;         // when the last report was handled
+  int lastLevel_ = 0;
+  bool rising_ = false;           // the last report was higher than the one before
+
+  bool limiting_ = false;         // it was above the limit
+  uint8_t limitNudges_ = 0;       // times it was turned down to see if it still is
+  bool unmute_ = false;           // unmute when the volume has settled
   bool wasLost_ = false;
 };

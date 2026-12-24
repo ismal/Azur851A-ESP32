@@ -147,10 +147,35 @@ const tests = {
   async 'taps don\'t pile up on a slow connection, and mute goes first'() {
     const p = new Page(url => url === '/api/cmd' ? new Promise(r => p.context.setTimeout(() => r([200, 'OK']), 900)) : null); await p.run(2000);
     for (let i = 0; i < 6; i++) { p.$('volUp').fire('pointerdown'); await p.run(60); p.$('volUp').fire('pointerup'); await p.run(60); }
-    p.$('mute').fire('click'); p.$('mute').fire('click'); await p.run(8000);
+    p.$('mute').fire('click'); await p.run(8000);
     const c = p.commands.map(x => x.c);
-    check('mute second and third', c[1] === 'mute' && c[2] === 'mute' && p.commands[1].v === '1' && p.commands[2].v === '0');
+    check('mute second', c[1] === 'mute' && p.commands[1].v === '1');
     check('old taps dropped', c.filter(x => x === 'volstep').length <= 2);
+  },
+  async 'unmuting keeps its place after a volume change'() {
+    const { answer, release } = heldBack(); const p = new Page(answer); p.state.mute = 1; await p.run(2000);
+    p.$('inUp').fire('click'); await p.settle(); p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', -50); p.$('mute').fire('click');
+    for (let i = 0; i < 4; i++) { release(); await p.settle(); }
+    check('order', p.commands.map(c => c.c + (c.v || '')).join() === 'inputup,volume10,mute0');
+  },
+  async 'only the last mute counts'() {
+    const { answer, release } = heldBack(); const p = new Page(answer); p.state.mute = 1; await p.run(2000);
+    p.$('inUp').fire('click'); await p.settle(); p.$('volDn').fire('pointerdown'); p.$('volDn').fire('pointerup'); p.$('mute').fire('click'); p.$('mute').fire('click');
+    for (let i = 0; i < 4; i++) { release(); await p.settle(); }
+    check('order', p.commands.map(c => c.c + (c.v || '')).join() === 'inputup,mute1,volstep-1');
+  },
+  async 'an expired tap does not cancel a new one, nor across another change'() {
+    const { answer, release } = heldBack(); let p = new Page(answer); await p.run(2000); const tap = b => { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); };
+    p.$('inUp').fire('click'); await p.settle(); tap('volUp'); await p.run(1100); tap('volDn'); release(); await p.settle(); release(); await p.settle();
+    check('minus', p.sent('volstep').map(c => c.v).join() === '-1');
+    const h = heldBack(); p = new Page(h.answer); await p.run(2000); p.$('inUp').fire('click'); await p.settle(); tap('volUp');
+    p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); p.$('volS').fire('pointerup'); tap('volDn');
+    for (let i = 0; i < 5; i++) { h.release(); await p.settle(); }
+    check('all three', p.commands.map(c => c.c).join() === 'inputup,volstep,volume,volstep');
+  },
+  async 'balanced waits for several quick changes of input'() {
+    const p = new Page(); await p.run(2000); p.$('inUp').fire('click'); p.$('inUp').fire('click'); p.state.input = 2; await p.run(1000); check('not yet', p.$('bal').disabled);
+    p.state.input = 3; await p.run(3000); check('input 3 has none', p.$('bal').disabled); p.$('inUp').fire('click'); p.state.input = 1; await p.run(3500); check('done', !p.$('bal').disabled);
   },
   async 'waiting volume changes are dropped when the page is hidden'() {
     const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000);
@@ -184,6 +209,10 @@ const tests = {
   async 'a network that was not saved is mentioned, also on a new page'() {
     const p = new Page(); await p.run(2500); check('hidden', p.$('wLost').hidden === true);
     const q = new Page(); Object.assign(q.wifi, { trial: 'ok', unsaved: true }); q.$('wifiC').open = true; await q.run(2500); check('shown', q.$('wLost').hidden === false);
+  },
+  async 'searching while the ESP32 is connecting'() {
+    const p = new Page(url => url === '/api/wifi/scan' ? [200, '{"scanning":false,"failed":true,"busy":true,"networks":[]}'] : null); await p.run(2000);
+    await p.$('wScan').fire('click'); check('says so', p.$('wList').textContent.includes('busy'));
   },
   async 'network names with line breaks survive the text field'() {
     const p = new Page(url => url === '/api/wifi/scan' ? [200, JSON.stringify({ networks: [{ s: 'My\nWiFi', r: -50, e: 1 }] })] : null); await p.run(2000);

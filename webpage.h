@@ -214,7 +214,8 @@ const form=o=>new URLSearchParams(Object.entries(o).filter(([,v])=>v!==undefined
 const queue=[];let sending=false;
 const VOLUME=['volume','volstep','volup','voldown'];
 // On a slow connection taps must not pile up: at most three wait, for at most a second.
-// A stop goes first, and mute goes before any volume changes.
+// A stop goes first, and mute goes before any volume changes. Unmuting keeps its place:
+// the volume may have been turned down for it.
 function post(c,p={}){
   return new Promise(done=>{
     if(c==='volhold'&&sending)return done(false);
@@ -222,22 +223,26 @@ function post(c,p={}){
     if(last&&last.c===c&&LATEST.includes(c)){last.done(null);last.p={...p,was:last.p.was};last.done=done;}
     else{
       if(c==='volstep'){
-        const steps=queue.filter(m=>m.c===c),back=steps.find(m=>m.p.v!==p.v);
-        if(back){queue.splice(queue.indexOf(back),1);back.done(null);return done(null);}  // one up, one down
-        if(steps.length>=3){toast('Slow connection. Some taps were skipped.');return done(false);}
+        for(let i=queue.length;i--;)if(tooOld(queue[i]))skip(queue.splice(i,1)[0]);
+        const before=queue[queue.length-1];
+        if(before&&before.c===c&&before.p.v!==p.v){queue.pop();before.done(null);return done(null);}  // one up, one down
+        if(queue.filter(m=>m.c===c).length>=3){toast('Slow connection. Some taps were skipped.');return done(false);}
       }
-      const at=c==='volstop'?0:c==='mute'?queue.findIndex(m=>VOLUME.includes(m.c)):-1;
+      if(c==='mute')for(let i=queue.length;i--;)if(queue[i].c===c)queue.splice(i,1)[0].done(null);  // only the last one counts
+      const at=c==='volstop'?0:c==='mute'&&p.v===1?queue.findIndex(m=>VOLUME.includes(m.c)):-1;
       queue.splice(at<0?queue.length:at,0,{c,p,done,t:Date.now()});
     }
     if(!sending)pump();
   });
 }
+const tooOld=m=>m.c==='volstep'&&Date.now()-m.t>1000;
+function skip(m){toast('Slow connection. Some taps were skipped.');m.done(false);}
 function dropQueued(...names){for(let i=queue.length;i--;)if(names.includes(queue[i].c))queue.splice(i,1)[0].done(false);}
 async function pump(){
   sending=true;
   while(queue.length){
     const m=queue.shift();let ok=false;
-    if(m.c==='volstep'&&Date.now()-m.t>1000){toast('Slow connection. Some taps were skipped.');m.done(false);continue;}
+    if(tooOld(m)){skip(m);continue;}
     try{
       const r=await req('/api/cmd',{method:'POST',body:form({c:m.c,...m.p})},2000);
       ok=r.ok;if(!ok)toast(r.text);
@@ -266,19 +271,21 @@ for(let i=1;i<=7;i++){
   $('inputs').appendChild(b);
 }
 // "Balanced" is about the current input, so it has to wait until the amp has reported a
-// change of input. picking: how to recognise that, or until when to wait for it.
+// change of input. picking: the last change that was asked for, when that was accepted,
+// and how to recognise it. That is not possible for next and previous, which may also
+// come several at a time, so give those some time.
 let picking=null;
 async function pickInput(c,p,arrived){
-  const mine=picking={arrived,until:Infinity};$('bal').disabled=true;
-  const ok=await post(c,p);
-  mine.until=ok?Date.now()+2000:0;
+  const mine=picking={arrived,at:Infinity,ms:arrived?2000:1200};$('bal').disabled=true;
+  mine.at=await post(c,p)?Date.now():0;
 }
+const inputSettled=j=>picking.at<Infinity&&(picking.arrived&&picking.arrived(j)||Date.now()-picking.at>picking.ms);
 $('bal').onclick=()=>{
   if(picking)return;
   const v=S.input,b=S.inputBalanced===1?0:1;
   pickInput('input',{v,b},j=>j.input===v&&j.inputBalanced===b);
 };
-[['inUp','inputup'],['inDn','inputdown']].forEach(([id,c])=>$(id).onclick=()=>{const old=S.input;pickInput(c,{},j=>j.input!==old);});
+[['inUp','inputup'],['inDn','inputdown']].forEach(([id,c])=>$(id).onclick=()=>pickInput(c,{}));
 
 // Toggles
 // Remember what was asked for until the amp reports it, so that a quick second tap
@@ -456,7 +463,7 @@ $('wScan').onclick=async()=>{
     await new Promise(r=>setTimeout(r,1000));
   }
   scanning=b.disabled=false;b.textContent='Search again';
-  if(!j||j.scanning||j.failed||!j.networks.length){list.textContent=j&&!j.scanning&&!j.failed?'No networks found.':'Search failed, try again.';return;}
+  if(!j||j.scanning||j.failed||!j.networks.length){list.textContent=j&&j.busy?'The ESP32 is busy connecting. Try again in a moment.':j&&!j.scanning&&!j.failed?'No networks found.':'Search failed, try again.';return;}
   j.networks.forEach(n=>{
     const e=document.createElement('button'),a=document.createElement('span'),s=document.createElement('span');
     a.textContent=n.s;s.className='hint';s.textContent=(n.r>-60?'Strong':n.r>-75?'Good':'Weak')+(n.e?'':', open');
@@ -530,7 +537,7 @@ function render(j){
   TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||Date.now()-a.t>2000))delete asked[k];});
   for(let i=1;i<=7;i++){const b=$('in'+i);b.textContent=j.names[i-1]||NAMES[i-1];press(b,j.input===i);}
   const bal=$('bal');
-  if(picking&&(picking.arrived(j)||Date.now()>picking.until))picking=null;
+  if(picking&&inputSettled(j))picking=null;
   const hasBal=j.input===1||j.input===2;
   bal.disabled=!hasBal||!!picking;
   press(bal,hasBal&&j.inputBalanced===1);

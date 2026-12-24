@@ -84,6 +84,7 @@ void testTooManyCommands() {
   int accepted = 0;
   for (int i = 0; i < 40; i++) accepted += command({ { "c", "inputup" } }) == 200;
   CHECK(accepted == 15); CHECK(command({ { "c", "volume" }, { "v", "20" } }) == 503);
+  CHECK(command({ { "c", "raw" }, { "s", "#1,20,2" } }) == 503); CHECK(command({ { "c", "raw" }, { "s", "#1,13,20" } }) == 503); CHECK(command({ { "c", "raw" }, { "s", "#1,14," } }) == 400);
   CHECK(command({ { "c", "name" }, { "i", "4" }, { "n", "Tuner" } }) == 503); CHECK(!flash.data.count("azur851a/in4"));
   sent.clear(); run(2000); CHECK(sent.size() == 15);
 }

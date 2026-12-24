@@ -108,13 +108,16 @@ because anyone on your network could replace the firmware.
   sends it. Tapping or holding −/+ sends single "go to volume" steps, so if the browser, WiFi, ESP32 or serial cable fails, the
   volume stays where it is. One hold raises it by at most 30 steps. The slider moves by the distance you drag, and touching the
   track does nothing. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
-  above the limit, unless it is already lower again by then. It is set to 60 of 96; use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the
-  amp or with the IR remote can go above the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
+  above the limit: first a step down to see where it really is, then to the limit if it is still above it. It is set to 60 of 96;
+  use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the amp or with the IR remote can go above
+  the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
 - **Old volume levels are not trusted:** when the amp stops answering, for example because the cable is out, the ESP32 forgets the
   volume. A step or drag is worked out at the moment it is sent, from the last level the amp reported. If that report is more than
   half a second old, the ESP32 asks first, with a Volume Stop. An amp that never answers that is turned *down* a step to make it
   report its level, at most once every 2 seconds. The slider only works when the current level is certain, and a change that
-  starts from an outdated level is refused. What remains is turning the knob in the split second in which a command is on its way.
+  starts from an outdated level is refused. What remains is turning the knob in the split second in which the
+  report of it or a command is still on its way.
+- **Unmuting** waits until a volume change that you asked for just before is confirmed. If that change fails, the amp stays muted.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
   a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,

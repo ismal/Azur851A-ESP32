@@ -156,12 +156,10 @@ void testUnknownLevel() {
   { Rig r; r.amp.stopReplies = false; r.control.step(1); r.run(2500);
     CHECK(r.amp.volume >= 28 && r.amp.volume <= 31 && r.amp.highest <= 31);
     CHECK(r.amp.ramp == 0 && r.driver.state().volume == r.amp.volume); }
-  { Rig r; r.amp.stopReplies = false; r.control.step(1);
-    while (r.amp.ramp == 0) r.run(1);
-    r.amp.losesFrames = 1; r.run(3000); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
-  { Rig r; r.amp.stopReplies = false; r.control.step(1);
-    while (r.amp.ramp == 0) r.run(1);
-    r.run(5000, true); r.run(3000); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
+  { Rig r; r.amp.stopReplies = false; r.amp.losesStops = 3; r.control.step(1); r.run(4000); CHECK(r.amp.losesStops == 0); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
+  { Rig r; r.amp.stopReplies = false; r.amp.losesStops = 3; r.control.step(1);
+    for (int i = 0; i < 3000 && r.amp.ramp == 0; i++) r.run(1);
+    CHECK(r.amp.ramp == -1); r.run(5000, true); r.run(3000); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
   { Rig r; r.hold(1, 2000); r.control.holdEnd(); r.run(500);
     CHECK(r.amp.volume > 30 && r.amp.volume < 45); CHECK(r.amp.volumeUps == 0); }
   { Rig r(40, 60); r.control.step(1); r.run(2500); CHECK(r.amp.volume == 40); }
@@ -268,9 +266,13 @@ void testLastMoment() {
     for (int i = 0; i < 4; i++) { r.run(3000); r.amp.volume = r.amp.highest = 10 + i; r.control.step(i % 2 ? 1 : -1); r.run(2500);
       CHECK(r.amp.highest <= 11 + i); CHECK(abs(r.amp.volume - (10 + i + (i % 2 ? 1 : -1))) <= 1); }
     r.run(3000); int at = r.amp.volume; CHECK(r.known() == at); r.control.setFrom(at, at - 1); r.run(2500); CHECK(r.amp.volume == at - 1); }
-  // The limit never makes it louder
-  for (int after : { 1, 5, 20, 45, 60 }) { Rig r(60); r.learn(); r.run(1500); r.amp.turnKnob(70); r.run(after); r.amp.turnKnob(10); r.amp.highest = 10; r.run(3000);
-    CHECK(r.amp.volume == 10 || r.amp.got.back() == "#1,13,60"); CHECK(after > 20 || r.amp.highest == 10); }
+  // The limit never makes it louder, whenever it is turned down by hand
+  for (bool answers : { true, false }) for (int delay : { 0, 40, 80, 120 }) for (int after = 0; after < 600; after += 7) {
+    Rig r(60); r.learn(); r.run(1500); r.amp.stopReplies = answers; r.amp.replyDelay = delay; r.amp.turnKnob(70); r.run(after);
+    // Only excusable while the report of the turn is still on its way
+    int wrong = 0; const uint32_t turned = fakeMs; r.amp.onSet = [&](int level) { wrong += level > r.amp.volume && fakeMs - turned > (uint32_t)delay + 1; };
+    r.amp.turnKnob(10); r.run(3000); CHECK(wrong == 0); CHECK(delay > 0 || r.amp.volume <= 10);
+    CHECK(after > delay + 40 || r.amp.volume <= 10); }  // turned down at once: no reason to interfere
   // A garbled reply to Volume Stop leaves the level uncertain
   { Rig r; r.amp.port.feed("#4,15,\r#4,13,55\r#4,16,bad\r"); r.run(5); CHECK(r.known() == -1); r.control.step(-1); r.run(1000); CHECK(r.amp.volume == 29); }
   // A hold that expired while the ESP32 was busy does nothing any more, also if a late keep-alive comes in
@@ -279,6 +281,37 @@ void testLastMoment() {
     keepUntil(2); CHECK(r.amp.got.size() == 2);  // asked twice; without an answer the next thing is to turn it down
     r.run(200); r.run(800, true);
     if (late) r.control.holdKeepAlive(); r.run(3000); CHECK(r.amp.volume == 30); }
+}
+
+// Findings of the fourth review: unmuting, and an ESP32 that was busy for a while
+void testStalls() {
+  auto order = [](Rig& r) { std::string s; for (auto& f : r.amp.got) if (f == "#1,12,0") s += "unmute "; else if (f == "#1,12,1") s += "mute "; else if (f.rfind("#1,13,", 0) == 0) s += f.substr(6) + " "; return s; };
+  for (int delay : { 0, 120 }) for (int age : { 0, 1000 }) {
+    { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.setFrom(50, 10); CHECK(r.control.setMute(false)); r.run(1500); CHECK(order(r) == "10 unmute "); }
+    { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.step(-1); CHECK(!r.control.sendRaw("#1,12,0")); r.run(1500); CHECK(order(r) == "49 unmute "); }
+    { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.set(10); r.control.setMute(false); r.run(1500); CHECK(order(r) == "10 unmute "); } }
+  // Muting never waits, and cancels an unmute that does. Without volume changes nothing waits.
+  { Rig r(96, 50); r.learn(); r.run(1000); r.control.setFrom(50, 10); r.control.setMute(false); r.control.setMute(true); r.run(1500); CHECK(order(r) == "mute 10 "); }
+  { Rig r; r.learn(); r.control.setMute(false); r.run(60); CHECK(order(r) == "unmute "); }
+  // It was already at that level: some amps don't answer that
+  { Rig r(96, 50); r.learn(); r.control.set(50); r.amp.mutedReplies = true; r.run(100); r.amp.mutedReplies = false; r.control.setMute(false); r.run(3000); CHECK(order(r) == "50 unmute "); }
+  // The change fails: stay muted
+  { Rig r(96, 50); r.learn(); r.run(1000); r.amp.volume = 45; r.control.setFrom(50, 10); r.control.setMute(false); r.run(4000); CHECK(order(r) == ""); }
+  { Rig r(96, 50); r.learn(); r.amp.losesFrames = 1; r.control.set(10); r.control.setMute(false); r.run(4000); CHECK(order(r) == "10 "); }
+  { Rig r(96, 50); r.learn(); r.run(1000); r.amp.unplugged = true; r.control.setFrom(50, 10); r.control.setMute(false); r.run(9000); r.amp.unplugged = false; r.run(9000); CHECK(order(r) == ""); }
+
+  // Old messages that are only read after a stall
+  { Rig r(96, 55); r.learn(); r.run(100); r.amp.say("#4,13,55\r"); r.amp.volume = r.amp.highest = 10; r.run(3000, true); r.control.step(-1); r.run(1500);
+    CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
+  for (bool answers : { true, false }) { Rig r(60); r.learn(); r.run(1500); r.amp.stopReplies = answers; r.amp.turnKnob(70); r.run(5); r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10;
+    r.run(2500, true); r.amp.unplugged = false; r.run(4000); CHECK(r.amp.highest == 10); }
+  // Stalled right after turning it down to find out the level: that is stopped anyway
+  { Rig r; r.amp.stopReplies = false; r.control.step(1); for (int i = 0; i < 3000 && r.amp.got.size() < 4; i++) r.run(1); CHECK(r.amp.got.back() == "#1,16,"); r.run(3000, true); CHECK(r.amp.volume >= 29); }
+  // Released while other commands are waiting
+  for (int wait = 0; wait < 1200; wait += 50) { Rig r; r.amp.stopReplies = false; r.control.holdStart(1); for (int i = 0; i < wait; i++) { r.run(1); r.control.holdKeepAlive(); if (i % 100 == 0) r.driver.inputUp(); }
+    while (r.driver.inputUp()) {} const int at = r.amp.volume; r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume == at); }
+  // A refused level leaves an earlier tap alone
+  { Rig r; r.learn(); while (r.driver.inputUp()) {} r.control.step(-1); CHECK(!r.control.set(50)); CHECK(r.control.sendRaw("#1,13,50") == VolumeControl::BUSY); r.run(2000); CHECK(r.amp.volume == 29); }
 }
 
 // Whatever happens at the amp, to the cable and on the phones, the volume never jumps up.
@@ -293,25 +326,27 @@ void testAnything() {
     const bool faults = seed % 2, onlyQuieter = seed / 2 % 2, sets = seed % 5 == 0;
     Rig r(seed % 3 ? 96 : 60, 5 + random() % 50);
     r.amp.stopReplies = seed % 7 != 0;
-    const size_t unnoticed = !faults ? 1 : r.amp.stopReplies ? 700 : 2200;
+    const int delay = seed % 4 < 2 ? 0 : random() % 120;  // the amp may take some time to answer
+    const size_t unnoticed = !faults ? delay + 1 : (r.amp.stopReplies ? 700 : 2200) + delay;
     // Up to 3 taps, and undoing the step down that was needed to find out the level
     const int louder = (onlyQuieter ? 0 : 3) + (r.amp.stopReplies ? 0 : 1);
-    std::map<int, uint32_t> asked;  // level -> when; it may have to wait in the queue
+    std::map<int, uint32_t> asked;  // level -> when; it may have to wait in the queue, and for a stall
     std::deque<int> recent;         // real levels of the last moments
-    if (faults) r.amp.replyDelay = random() % 80;
-    r.learn();
+    r.amp.replyDelay = delay;
+    r.driver.volumeStop(); r.run(400); r.amp.got.clear();
     r.amp.onSet = [&](int level) {
       recent.push_back(r.amp.volume);
       const int most = *std::max_element(recent.begin(), recent.end());
       commands[faults]++;
-      if (level > most + louder && !(asked.count(level) && fakeMs - asked[level] < 2000)) {
-        if (!jumps++) printf("seed %d: %d -> %d\n", seed, r.amp.volume, level); }
+      if (level > most + louder && !(asked.count(level) && fakeMs - asked[level] < 5000)) {
+        if (!jumps++) printf("seed %d: %d -> %d, asked for %d ms ago\n", seed, r.amp.volume, level, asked.count(level) ? int(fakeMs - asked[level]) : -1); }
     };
     auto atTheAmp = [&] {
-      if (chance(300)) r.amp.turnKnob(random() % 97);
+      if (chance(300)) { r.amp.turnKnob(random() % 97); recent.push_back(r.amp.volume); }
       if (chance(500)) { r.amp.ramp = chance(2) ? 1 : -1; r.amp.say(r.amp.ramp > 0 ? "#4,14,\r" : "#4,15,\r"); }
       if (r.amp.ramp && chance(50)) { r.amp.ramp = 0; r.amp.say("#4,16,%02d\r", r.amp.volume); }
     };
+    int stalled = 0;
     for (int ms = 0; ms < 30000; ms++) {
       if (ms % 10 == 0) {
         atTheAmp();
@@ -333,11 +368,15 @@ void testAnything() {
         if (sets && chance(300)) { const int level = random() % 97; asked[level < 60 || seed % 3 ? level : 60] = fakeMs; r.control.set(level); }
         if (chance(300)) r.driver.requestVersions();
         if (chance(500)) while (r.driver.inputUp()) {}
+        if (chance(300)) r.control.setMute(chance(2));
+        if (chance(1000)) stalled = 50 + random() % 3000;  // the ESP32 is busy with something else
       }
       recent.push_back(r.amp.volume);
       while (recent.size() > unnoticed) recent.pop_front();
       const int before = r.amp.volume;
-      fakeMs++; r.amp.tick(); r.driver.loop();
+      fakeMs++; r.amp.tick();
+      if (stalled > 0) { stalled--; continue; }
+      r.driver.loop();
       if (ms % 10 == 5) atTheAmp();  // also right before a decision
       r.control.loop();
       if (r.amp.volume > before && !r.amp.ramp) wentUp++;
@@ -383,6 +422,7 @@ int main() {
   testQueue();
   testConfirmedLevels();
   testLastMoment();
+  testStalls();
   testAnything();
   testReplies();
   return finish("volume and driver");

@@ -39,6 +39,8 @@ public:
     uint32_t lastRxMs = 0;         // 0 = nothing received yet
     bool noReply = false;          // the amp stopped answering
     bool answersStop = false;      // it has reported its volume in reply to a Volume Stop
+    uint32_t volumeMs = 0;         // the level is at most this old: the message may have waited to be read
+    uint32_t stopReports = 0;      // counts the levels reported when the volume stopped
     uint32_t pongs = 0;            // counts the replies to ping()
   };
 
@@ -90,6 +92,7 @@ public:
   // possible at this instant (try again in the next loop, with the level of that moment).
   bool setVolumeNow(int level);
   bool volumeStopNow();
+  bool nudgeDownNow();               // Volume Down and Volume Stop, inseparable
 
   // Queues a complete frame such as "#1,20,2" unchecked.
   bool sendRaw(const String& line);
@@ -124,6 +127,7 @@ private:
   char rxBuf_[RX_BUF_LEN];
   size_t rxLen_ = 0;
   uint32_t rxMs_ = 0;                // last character received
+  uint32_t emptyMs_ = 0;             // last time that all messages had been read
 
   String txQueue_[TX_QUEUE_LEN];
   bool txQuiet_[TX_QUEUE_LEN];       // keep it out of the log
