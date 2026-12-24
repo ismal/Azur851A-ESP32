@@ -6,7 +6,7 @@ amp's rear-panel RS232 port.
 Protocol reference: [Azur 851A Serial Control Protocol V1.0 (PDF, Cambridge Audio)](https://www.cambridgeaudio.com/sites/default/files/compliance/doc/Azur%20851A%20Serial%20Protocol%20V1.0.pdf)
 
 <p align="center">
-  <img src="docs/webui.png" alt="Web UI screenshot" width="420"><br>
+  <img src="docs/webui.png" alt="Web UI screenshots" width="640"><br>
   <sub>Web UI (shown with sample data)</sub>
 </p>
 
@@ -17,6 +17,7 @@ Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 - Bass, treble, balance, Direct mode
 - Speakers A / A+B / B, LCD brightness
 - Input names (sent to the amp, remembered by the ESP32)
+- WiFi setup from the web page: search for networks, join one, change the setup password, factory reset
 - Live status from the amp: headphones, A-BUS source, software version, error alerts
 - Serial log plus a raw command box for testing
 
@@ -49,64 +50,88 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 
 ## Software setup (Arduino IDE)
 
-1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.x.
+1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.3.6 or newer.
 2. Open `Azur851A-ESP32/Azur851A-ESP32.ino`.
-3. Copy `secrets.example.h` to `secrets.h` and enter your WiFi name and password.
-   `secrets.h` is git-ignored, so your password is never committed. Other settings, such as pins and `VOLUME_LIMIT`, are in `config.h`.
+3. Check `config.h` for settings such as pins and `VOLUME_LIMIT`. Your WiFi details are not needed here, you enter them
+   later in the web UI. Optional: copy `secrets.example.h` to `secrets.h` (git-ignored) to set the password
+   for uploads over WiFi. Without one they are switched off.
 4. **Tools → Board → esp32 → Waveshare ESP32-S3-Zero**. Check these settings:
    - USB CDC On Boot: **Enabled**
    - Flash Size: 4MB, Partition Scheme: Default 4MB with spiffs (1.2MB APP)
 5. Choose the COM port and upload. If the port doesn't appear or the upload fails, hold **BOOT**, plug in the USB-C
    cable, release BOOT, upload, then press **RESET**.
-6. Open the Serial Monitor at 115200 baud to see the IP address.
+6. Continue with the WiFi setup below. The Serial Monitor (115200 baud) shows the ESP32's IP address.
+
+### WiFi setup
+
+1. On your phone or PC, join the WiFi network **`CA851A`** with password **`cambridge-audio`**.
+2. Open `http://192.168.4.1`. If the phone warns that this network has no internet, stay connected.
+3. In the **WiFi** section at the top press **Search for networks**, choose yours, enter its password and press **Connect**.
+   The ESP32 only supports 2.4 GHz networks. The details are saved once the connection has worked.
+4. Join your own network again and open `http://azur851a.local`, or the address the page showed.
+   `CA851A` switches off a minute later.
+5. Change the `CA851A` password in the **WiFi** section, which is now folded away further down the page. The default one is public.
+
+If your network can't be reached for about 20 seconds, `CA851A` comes back so you can still control the amp or choose
+another network. The ESP32 keeps trying your network every 30 seconds while nobody is using `CA851A`.
+
+**Factory reset** erases the WiFi network, the `CA851A` password, the input names and the balanced choice stored in the ESP32. Use the button in
+the WiFi section or, if you can't get in, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
 
 ### Status LED
 
 | Colour | Meaning |
 |---|---|
 | Blinking yellow | Connecting to WiFi |
-| Blue | Access-point mode (couldn't join your WiFi) |
-| Orange | WiFi connection lost |
-| Red | Running, but nothing received from the amp yet (press **Ping amp**; check wiring / swap pins 2 & 3) |
+| Blue | The `CA851A` network is on (first setup, or your WiFi can't be reached) |
+| Orange | WiFi connection lost, reconnecting |
+| White | BOOT button held, keep holding for a factory reset |
+| Red | Running, but no reply from the amp (press **Ping amp**; check wiring / swap pins 2 & 3) |
 | Green | Amp link OK |
 | Cyan flash | Message received from the amp |
 
 Brightness is set by `LED_BRIGHTNESS` in `config.h`.
 
-No extra libraries are needed. After the first upload you can also update over WiFi: the board
-appears as a network port named `azur851a` in Arduino IDE.
-
-If the ESP32 can't join your WiFi, it creates its own network, `Azur851A-Setup` (password `azur851a`),
-with the UI at `http://192.168.4.1`.
+No extra libraries are needed. If you set `OTA_PASSWORD` in `secrets.h`, you can also update over WiFi after the first
+upload: the board appears as a network port named `azur851a` in Arduino IDE. Without a password this is switched off,
+because anyone on your network could replace the firmware.
 
 ## Using it
 
-- The green dot next to the title means the ESP32 has received data from the amp. Press
+- The green dot next to the title means the amp is answering. If it stops, the page says so after your next command. Press
   **Ping amp** to request the software and protocol versions. A reply confirms the wiring is correct.
 - **Status starts as "–".** The protocol has no commands to read the amp's settings. The amp only reports
   a setting when it changes, whether from the front panel, the IR remote or this UI. Each field fills in the first time that setting
   changes. Nudging the volume and touching each control once fills everything in.
-- **Volume safety:** holding −/+ makes the amp ramp. The browser sends keep-alives while you hold the button, and the
-  ESP32 stops the ramp within 0.7 s if they stop arriving (for example a lost WiFi connection or a closed tab). `VOLUME_LIMIT` caps
-  the volume the UI can set and pulls the amp back down if it's turned above the limit.
+- **Volume safety:** the amp's own Volume Up command keeps raising the volume until it is told to stop, so this project never
+  sends it. Tapping or holding −/+ sends single "go to volume" steps, so if the browser, WiFi, ESP32 or serial cable fails, the
+  volume stays where it is. One hold raises it by at most 30 steps. The slider moves by the distance you drag, and touching the
+  track does nothing. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
+  above the limit. It is set to 60 of 96; use 96 for no limit.
+- **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
+  a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*.
+- **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
+  so selecting the input again keeps it, from any phone.
+- **Lost connection:** the page turns grey and says so. A tap that couldn't be sent shows a message and is not sent later.
 - **Input names:** the amp can't report its stored names, so the UI shows the names you set from here.
-- In the Serial Monitor you can type raw frames such as `#1,13,20` to send them to the amp.
+- In the Serial Monitor you can type raw frames such as `#1,13,20` to send them to the amp. Volume Up (`#1,14,`) is blocked and
+  `#1,13` obeys `VOLUME_LIMIT`, the same as in the web UI.
 
 ## HTTP API
 
 The UI uses a small API that you can also call from scripts, Home Assistant `rest_command`, Node-RED and so on.
 
 - `GET /api/state`: JSON with all known state (`-1` = unknown)
-- `POST /api/cmd` (form fields):
+- `POST /api/cmd` (form fields). A missing or out-of-range `v` is refused:
 
 | `c` | Other fields | Action |
 |---|---|---|
 | `power` | `v=0/1` | Standby / on |
 | `mute` | `v=0/1` | Mute off / on |
-| `volume` | `v=0..96` | Go to volume |
+| `volume` | `v=0..96` | Go to volume (capped at `VOLUME_LIMIT`) |
 | `volstep` | `v=+1/-1` | Step volume |
-| `volup` / `voldown` / `volhold` / `volstop` | | Ramp (needs `volhold` every < 0.7 s) |
-| `input` | `v=1..7`, `b=1` balanced | Select input |
+| `volup` / `voldown` / `volhold` / `volstop` | | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up) |
+| `input` | `v=1..7`, optional `b=1` balanced / `b=0` unbalanced (inputs 1 and 2) | Select input; without `b` the socket used last |
 | `inputup` / `inputdown` | | Next / previous input |
 | `tape` | `v=0/1` | Tape monitor |
 | `bass` / `treble` | `v=0..30` (15 = flat) | Tone |
@@ -117,9 +142,22 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 | `lcd` | `v=0` off, `1` dim, `2` bright | Display |
 | `name` | `i=1..8`, `n=name` (max 8 chars) | Rename input (8 = tape) |
 | `versions` | | Ask the amp for its versions |
-| `raw` | `s=#1,13,20` | Send a raw frame |
+| `raw` | `s=#1,13,20` | Send a raw frame (`#1,14,` is refused) |
 
 Example: `curl -X POST -d "c=volume&v=30" http://azur851a.local/api/cmd`
+
+Requests from other web sites are refused. For the same reason the ESP32 only answers to its IP address, `azur851a`,
+`azur851a.local` and common router suffixes such as `.lan` and `.home`. There is no login: anyone on your network can use the page.
+
+WiFi setup. All except the first need the header `X-Azur851A: 1`, so that other web sites can't send them:
+
+| Request | Fields | Action |
+|---|---|---|
+| `GET /api/wifi` | | WiFi status (never includes passwords) |
+| `GET /api/wifi/scan` | `start=1` starts a new search | Networks in range |
+| `POST /api/wifi/connect` | `ssid`, `pass` | Join a network and remember it if that works |
+| `POST /api/wifi/ap` | `pass` | Change the `CA851A` password |
+| `POST /api/factory-reset` | | Erase all stored settings and restart |
 
 ## Protocol notes
 
@@ -136,8 +174,10 @@ Based on Cambridge Audio's
 
 | File | Purpose |
 |---|---|
-| `Azur851A-ESP32.ino` | WiFi, web server, API, safety logic |
+| `Azur851A-ESP32.ino` | Web server, API, factory reset |
+| `WifiSetup.h/.cpp` | Access point, joining and remembering your WiFi network |
 | `Azur851A.h/.cpp` | Protocol driver (reusable on its own) |
+| `VolumeControl.h/.cpp` | All volume changes: stepping, limit, checks on raw commands |
 | `webpage.h` | Web UI (HTML, CSS and JS stored in flash) |
-| `config.h` | Pins, hostname, LED, volume limit |
-| `secrets.example.h` | Template for `secrets.h` (WiFi and OTA passwords, git-ignored) |
+| `config.h` | Pins, hostname, setup network, LED, volume limit |
+| `secrets.example.h` | Template for the optional `secrets.h` (OTA password, git-ignored) |

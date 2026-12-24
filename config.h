@@ -1,16 +1,20 @@
 #pragma once
 
 // ---- WiFi ----
-// WiFi name and passwords live in secrets.h, which git ignores.
+// Your WiFi network is chosen in the web UI and remembered in flash. Until then,
+// and whenever that network can't be reached, the ESP32 runs its own access
+// point with the UI at http://192.168.4.1
+#define AP_SSID             "CA851A"
+#define DEFAULT_AP_PASSWORD "cambridge-audio"   // 8-63 characters, can be changed in the web UI
+
+// Optional: secrets.h (ignored by git) sets the password for over-the-air uploads.
+// Without one, uploads over WiFi are switched off.
 #if __has_include("secrets.h")
 #include "secrets.h"
-#else
-#error "Copy secrets.example.h to secrets.h and enter your WiFi details."
 #endif
-
-// If the ESP32 can't join your WiFi within 20 s it starts its own access
-// point (AP_SSID / AP_PASSWORD) and the UI is at http://192.168.4.1
-#define AP_SSID         "Azur851A-Setup"
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD    ""
+#endif
 
 // Web UI at http://azur851a.local (mDNS) and network name for OTA uploads
 #define HOSTNAME        "azur851a"
@@ -27,12 +31,18 @@
 #define AMP_TX_PIN      17
 #endif
 
+// ---- Factory reset ----
+// Holding the BOOT button this long while running does the same as "Factory
+// reset" in the web UI, for when you can't get into the web UI any more.
+#define RESET_BUTTON_PIN 0
+#define RESET_HOLD_MS    10000
+
 // ---- Status LED ----
 // Onboard WS2812 RGB LED (GPIO21 on the ESP32-S3-Zero), 0 = off, 255 = max.
 // Ignored on boards without an RGB LED.
 #define LED_BRIGHTNESS  24
 
 // ---- Safety ----
-// Highest volume (0..96) the web UI may set. If the amp is turned above this
+// Highest volume (0..96) this project may set. If the amp is turned above this
 // level (from any source) the ESP32 pulls it back down. 96 = no limit.
-#define VOLUME_LIMIT    96
+#define VOLUME_LIMIT    60

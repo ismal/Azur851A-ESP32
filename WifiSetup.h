@@ -1,0 +1,56 @@
+#pragma once
+#include <Arduino.h>
+#include <Preferences.h>
+
+// Keeps the ESP32 reachable:
+//  - no network chosen yet: runs its own access point (AP_SSID)
+//  - network chosen: joins it, reconnects when it drops, and opens the access
+//    point again while it can't be reached
+// The chosen network and the access point password are remembered in flash.
+class WifiSetup {
+public:
+  void begin();
+  void loop();
+
+  bool connected() const { return connected_; }       // joined a WiFi network
+  bool connecting() const { return attempting_; }
+  bool reconnecting() const { return attempting_ && wasConnected_; }
+  bool apActive() const { return apOn_; }
+
+  String stateJson() const;
+  String scanJson(bool start);  // start = begin a new scan; otherwise progress / results
+
+  // Both return nullptr when accepted, otherwise a message for the user.
+  // A new network is only remembered once the connection has worked.
+  const char* connectTo(const String& ssid, const String& password);
+  const char* setApPassword(const String& password);
+
+private:
+  enum Trial { TRIAL_NONE, TRIAL_RUNNING, TRIAL_OK, TRIAL_FAILED };
+
+  void startAp();
+  void stopAp();
+  void startAttempt(const String& ssid, const String& password);
+  void onJoined();
+  void onAttemptFailed();
+
+  Preferences prefs_;
+  String ssid_, password_;            // remembered network, empty = none
+  String trySsid_, tryPassword_;      // network of the current attempt
+  String apPassword_;
+
+  Trial trial_ = TRIAL_NONE;          // result of the last connectTo()
+  String trialSsid_;
+  const char* trialError_ = "";
+  bool trialPending_ = false;
+  bool attempting_ = false;
+  bool connected_ = false;
+  bool wasConnected_ = false;
+  bool apOn_ = false;
+  bool apRestartPending_ = false;
+  bool apStopPending_ = false;
+  uint32_t attemptMs_ = 0;            // start of the current attempt / end of the last one
+  uint32_t joinMs_ = 0;               // last WiFi.begin()
+  uint32_t actionMs_ = 0;             // when a pending action was requested
+  uint32_t apStopMs_ = 0;
+};

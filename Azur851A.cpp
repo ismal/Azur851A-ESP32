@@ -2,6 +2,7 @@
 
 void Azur851A::begin(HardwareSerial& port, int rxPin, int txPin) {
   port_ = &port;
+  port_->setRxBufferSize(1024);  // keep replies that arrive while the network is busy
   port_->begin(9600, SERIAL_8N1, rxPin, txPin);
 }
 
@@ -34,7 +35,32 @@ void Azur851A::loop() {
     txHead_ = (txHead_ + 1) % TX_QUEUE_LEN;
     txCount_--;
     lastTxMs_ = millis();
+    if (link_ == LINK_IDLE) {
+      link_ = LINK_WAITING;
+      linkMs_ = lastTxMs_;
+    }
   }
+  checkLink();
+}
+
+// A command that changes nothing may not be answered, so silence alone proves
+// nothing. Ask for the protocol version before deciding that the amp is gone.
+void Azur851A::checkLink() {
+  const uint32_t now = millis();
+  if (link_ == LINK_WAITING && now - linkMs_ > REPLY_MS) {
+    send(2, 2);
+    link_ = LINK_PINGED;
+    linkMs_ = now;
+  } else if (link_ == LINK_PINGED && now - linkMs_ > REPLY_MS) {
+    state_.noReply = true;
+    link_ = LINK_IDLE;
+  }
+
+  // Stop counting after a day: millis() wraps after 49 days, which would make an
+  // old message or error look new again.
+  const uint32_t DAY_MS = 24UL * 60 * 60 * 1000;
+  if (state_.lastRxMs && now - state_.lastRxMs > DAY_MS) state_.lastRxMs = (now - DAY_MS) | 1;
+  if (state_.lastError && now - state_.lastErrorMs > DAY_MS) state_.lastErrorMs = now - DAY_MS;
 }
 
 // ---------------------------------------------------------------- sending
@@ -48,24 +74,28 @@ void Azur851A::send(uint8_t group, uint8_t number, const char* data, bool coales
   if (coalesce) {
     char prefix[12];
     snprintf(prefix, sizeof(prefix), "#%u,%02u,", group, number);
-    for (uint8_t i = 0; i < txCount_; i++) {
+    for (int i = txCount_ - 1; i >= 0; i--) {
       String& queued = txQueue_[(txHead_ + i) % TX_QUEUE_LEN];
       if (queued.startsWith(prefix)) {
         queued = line;
         return;
       }
+      // Never move a volume level ahead of a queued Volume Down / Stop.
+      if (number == 13 && (queued.startsWith("#1,15,") || queued.startsWith("#1,16,"))) break;
     }
   }
   enqueue(line);
 }
 
-void Azur851A::enqueue(const String& line) {
-  if (txCount_ == TX_QUEUE_LEN) {  // full: drop the oldest frame
-    txHead_ = (txHead_ + 1) % TX_QUEUE_LEN;
-    txCount_--;
-  }
+// Refuses new frames when full, so that nothing already queued is lost. The last
+// slot is kept for Volume Stop, which must always fit.
+bool Azur851A::enqueue(const String& line) {
+  const bool stop = line.startsWith("#1,16,");
+  if (stop && txCount_ > 0 && txQueue_[(txHead_ + txCount_ - 1) % TX_QUEUE_LEN].startsWith("#1,16,")) return true;
+  if (txCount_ >= (stop ? TX_QUEUE_LEN : TX_QUEUE_LEN - 1)) return false;
   txQueue_[(txHead_ + txCount_) % TX_QUEUE_LEN] = line;
   txCount_++;
+  return true;
 }
 
 static void twoDigits(char* out, int value, int lo, int hi) {
@@ -92,9 +122,17 @@ void Azur851A::setVolume(int level) {
   send(1, 13, d, true);
 }
 
-void Azur851A::volumeUp()              { send(1, 14); }
 void Azur851A::volumeDown()            { send(1, 15); }
 void Azur851A::volumeStop()            { send(1, 16); }
+
+void Azur851A::stopNow() {
+  if (!port_) return;
+  txCount_ = 0;
+  port_->print("\r#1,16,\r");  // the first CR ends a frame that was cut off by a reset
+  port_->flush();
+  lastTxMs_ = millis();
+  if (logHandler_) logHandler_(true, "#1,16,");
+}
 
 void Azur851A::setBalance(int level) {
   char d[4];
@@ -148,17 +186,16 @@ bool Azur851A::setInputName(int input, const String& name) {
   return true;
 }
 
-void Azur851A::sendRaw(String line) {
-  line.trim();
-  if (line.isEmpty() || line.length() > 22) return;
-  if (line[0] != '#') line = "#" + line;
-  enqueue(line);
+bool Azur851A::sendRaw(const String& line) {
+  return enqueue(line);
 }
 
 // -------------------------------------------------------------- receiving
 
 void Azur851A::handleLine(const char* line) {
-  state_.lastRxMs = millis();
+  state_.lastRxMs = millis() | 1;  // never 0
+  state_.noReply = false;
+  link_ = LINK_IDLE;
   if (logHandler_) logHandler_(false, line);
 
   const char* p = line + 1;  // skip '#'
@@ -198,9 +235,24 @@ void Azur851A::handleSetupReply(int number, const char* data) {
   }
 }
 
+// Ignores empty, garbled and out-of-range levels: later steps build on this value.
+void Azur851A::handleVolume(const char* data) {
+  char* end;
+  const long level = strtol(data, &end, 10);
+  if (end == data || *end != '\0' || level < 0 || level > 96) return;
+  state_.volume = level;
+  state_.volumeFresh = true;
+  state_.volumeReports++;
+}
+
+// Stores a reported value, ignoring anything empty, garbled or out of range.
+static void store(int8_t& field, const char* data, int lo, int hi) {
+  char* end;
+  const long v = strtol(data, &end, 10);
+  if (end != data && *end == '\0' && v >= lo && v <= hi) field = (int8_t)v;
+}
+
 void Azur851A::handleUpdate(int number, const char* data) {
-  const bool hasData = data[0] != '\0';
-  const int v = atoi(data);
 
   if (number >= 1 && number <= 7) {
     state_.input = number;
@@ -209,24 +261,24 @@ void Azur851A::handleUpdate(int number, const char* data) {
   }
 
   switch (number) {
-    case 8:  state_.tapeMonitor = v; break;
-    case 11: state_.power = v; break;
-    case 12: state_.mute = v; break;
-    case 13: if (hasData) state_.volume = v; break;
-    case 14: state_.volumeRamp = 1; break;
-    case 15: state_.volumeRamp = -1; break;
-    case 16:
-      state_.volumeRamp = 0;
-      if (hasData) state_.volume = v;
+    case 8:  store(state_.tapeMonitor, data, 0, 1); break;
+    case 11:
+      store(state_.power, data, 0, 1);
+      if (state_.power == 0) state_.volumeRamp = 0;
       break;
-    case 17: state_.balance = v; break;
-    case 20: state_.lcd = v; break;
-    case 21: state_.speakers = v; break;
-    case 22: state_.headphones = v; break;
-    case 23: state_.abusInput = v; break;
-    case 24: state_.bass = v; break;
-    case 25: state_.treble = v; break;
-    case 26: state_.direct = v; break;
+    case 12: store(state_.mute, data, 0, 1); break;
+    case 13: handleVolume(data); break;
+    case 14: state_.volumeRamp = 1; state_.volumeFresh = false; break;
+    case 15: state_.volumeRamp = -1; state_.volumeFresh = false; break;
+    case 16: state_.volumeRamp = 0; handleVolume(data); break;
+    case 17: store(state_.balance, data, 0, 16); break;
+    case 20: store(state_.lcd, data, 0, 2); break;
+    case 21: store(state_.speakers, data, 0, 2); break;
+    case 22: store(state_.headphones, data, 0, 1); break;
+    case 23: store(state_.abusInput, data, 1, 8); break;
+    case 24: store(state_.bass, data, 0, 30); break;
+    case 25: store(state_.treble, data, 0, 30); break;
+    case 26: store(state_.direct, data, 0, 1); break;
   }
 }
 

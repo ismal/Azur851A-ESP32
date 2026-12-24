@@ -3,9 +3,10 @@
   WiFi web remote for the Cambridge Audio Azur 851A integrated amplifier,
   using the rear-panel RS232 port (Azur 851A Serial Control Protocol V1.0).
 
-  Board: "Waveshare ESP32-S3-Zero" (Espressif ESP32 Arduino core 3.x),
+  Board: "Waveshare ESP32-S3-Zero" (Espressif ESP32 Arduino core 3.3.6 or newer),
          Tools > USB CDC On Boot: Enabled.
-  No extra libraries needed. Edit config.h, then upload.
+  No extra libraries needed. Upload, join the WiFi network "CA851A" and choose
+  your own network at http://192.168.4.1
   See README.md for wiring.
 */
 #include <WiFi.h>
@@ -13,12 +14,17 @@
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <Preferences.h>
+#include <nvs_flash.h>
 
 #include "config.h"
 #include "Azur851A.h"
+#include "VolumeControl.h"
+#include "WifiSetup.h"
 #include "webpage.h"
 
 Azur851A amp;
+VolumeControl volume(amp, VOLUME_LIMIT);
+WifiSetup wifi;
 WebServer server(80);
 Preferences prefs;
 
@@ -32,18 +38,11 @@ struct LogEntry {
 LogEntry logBuf[LOG_LINES];
 uint32_t logSeq = 0;  // entry with sequence number n lives at logBuf[(n - 1) % LOG_LINES]
 
-// ---- Volume ramp watchdog ----
-// Volume Up/Down make the amp ramp until it receives Volume Stop. The browser
-// sends keep-alives while the button is held; if they stop arriving (released
-// finger lost, WiFi drop, tab closed) the ramp is stopped here.
-const uint32_t RAMP_KEEPALIVE_MS = 700;
-bool rampActive = false;
-uint32_t rampDeadline = 0;
-
 // ---- Onboard RGB status LED ----
 //   yellow  connecting to WiFi        blue   access-point mode
-//   orange  WiFi connection lost      red    nothing received from the amp yet
+//   orange  WiFi connection lost      red    no reply from the amp
 //   green   amp link OK               cyan   flash on every message from the amp
+//   white   BOOT button held (keep holding for a factory reset)
 void setLed(uint8_t r, uint8_t g, uint8_t b) {
 #ifdef RGB_BUILTIN
   static uint32_t current = 0xFFFFFFFF;
@@ -56,9 +55,12 @@ void setLed(uint8_t r, uint8_t g, uint8_t b) {
 
 void updateLed() {
   const uint32_t lastRx = amp.state().lastRxMs;
-  if (WiFi.getMode() == WIFI_AP) setLed(0, 0, 255);
-  else if (WiFi.status() != WL_CONNECTED) setLed(255, 80, 0);
-  else if (lastRx == 0) setLed(255, 0, 0);
+  const bool blink = (millis() / 250) % 2;
+  if (digitalRead(RESET_BUTTON_PIN) == LOW) setLed(255, 255, 255);
+  else if (wifi.apActive()) setLed(0, 0, 255);
+  else if (wifi.reconnecting()) setLed(255, 80, 0);
+  else if (wifi.connecting()) setLed(blink ? 255 : 0, blink ? 160 : 0, 0);
+  else if (lastRx == 0 || amp.state().noReply) setLed(255, 0, 0);
   else if (millis() - lastRx < 80) setLed(0, 255, 255);
   else setLed(0, 255, 0);
 }
@@ -160,6 +162,7 @@ String stateJson(uint32_t since) {
   jsonField(o, "errorText", String(Azur851A::errorText(s.lastError)));
   jsonField(o, "errorAge", s.lastError ? (long)(now - s.lastErrorMs) : -1L);
   jsonField(o, "rxAge", s.lastRxMs ? (long)(now - s.lastRxMs) : -1L);
+  jsonField(o, "noReply", s.noReply ? 1 : 0);
   jsonField(o, "volLimit", VOLUME_LIMIT);
   jsonField(o, "rssi", WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
   jsonField(o, "uptime", (long)(now / 1000));
@@ -187,61 +190,93 @@ String stateJson(uint32_t since) {
 
 // --------------------------------------------------------------- handlers
 
+// Keeps other web sites from controlling the amp through a visitor's browser:
+// their requests carry a foreign Origin, or reach us under a host name that isn't
+// ours. Scripts such as curl and Home Assistant send no Origin and are not affected.
+bool trustedRequest() {
+  static const char* const SUFFIXES[] = { "", ".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box" };
+  const String fullHost = server.hostHeader();
+  String host = fullHost;
+  const int colon = host.indexOf(':');
+  if (colon >= 0) host.remove(colon);
+  host.toLowerCase();
+
+  IPAddress ip;
+  bool ok = host.length() == 0 || ip.fromString(host);
+  for (const char* suffix : SUFFIXES) ok = ok || host == String(HOSTNAME) + suffix;
+  if (server.hasHeader("Origin") && server.header("Origin") != "http://" + fullHost) ok = false;
+  if (!ok) server.send(403, "text/plain", "Open this page as http://" HOSTNAME ".local or by its IP address.");
+  return ok;
+}
+
 void handleRoot() {
+  if (!trustedRequest()) return;
   server.send_P(200, "text/html", INDEX_HTML);
 }
 
 void handleState() {
+  if (!trustedRequest()) return;
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", stateJson((uint32_t)server.arg("since").toInt()));
 }
 
-void startRamp(bool up) {
-  if (up) {
-    const int vol = amp.state().volume;
-    if (vol >= VOLUME_LIMIT) return;
-    amp.volumeUp();
-  } else {
-    amp.volumeDown();
-  }
-  rampActive = true;
-  rampDeadline = millis() + RAMP_KEEPALIVE_MS;
+// Range of "v" for the commands that need it. A missing or wrong value must not
+// silently count as 0, which would mean standby, volume 0 and so on.
+struct ValueRange { const char* command; int lo, hi; };
+const ValueRange VALUE_RANGES[] = {
+  { "power", 0, 1 },   { "mute", 0, 1 },    { "volume", 0, 96 },  { "volstep", -1, 1 },
+  { "balance", 0, 16 }, { "bass", 0, 30 },  { "treble", 0, 30 },  { "input", 1, 7 },
+  { "tape", 0, 1 },    { "lcd", 0, 2 },     { "speakers", 0, 2 }, { "direct", 0, 1 },
+};
+
+// Inputs 1 and 2 have a balanced and an unbalanced socket. Remember which one was
+// used last, so that selecting the input again doesn't switch sockets.
+bool balancedInput[2];
+
+void loadBalancedInputs() {
+  balancedInput[0] = prefs.getBool("bal1", false);
+  balancedInput[1] = prefs.getBool("bal2", false);
+}
+
+void rememberBalancedInput() {
+  const Azur851A::State& s = amp.state();
+  if (s.input != 1 && s.input != 2) return;
+  const bool balanced = s.inputBalanced == 1;
+  if (balancedInput[s.input - 1] == balanced) return;
+  balancedInput[s.input - 1] = balanced;
+  prefs.putBool(s.input == 1 ? "bal1" : "bal2", balanced);
 }
 
 void handleCommand() {
+  if (!trustedRequest()) return;
   const String c = server.arg("c");
-  const int v = server.arg("v").toInt();
-  const Azur851A::State& s = amp.state();
+  const String value = server.arg("v");
+  char* end;
+  const int v = strtol(value.c_str(), &end, 10);
+  for (const ValueRange& r : VALUE_RANGES) {
+    if (c == r.command && (value.length() == 0 || *end != '\0' || v < r.lo || v > r.hi)) {
+      server.send(400, "text/plain", c + ": v must be " + r.lo + " to " + r.hi);
+      return;
+    }
+  }
 
   if (c == "power") amp.setPower(v != 0);
   else if (c == "mute") amp.setMute(v != 0);
-  else if (c == "volume") amp.setVolume(min(v, VOLUME_LIMIT));
-  else if (c == "volstep") {
-    if (s.volume >= 0) {
-      amp.setVolume(constrain(s.volume + v, 0, VOLUME_LIMIT));
-    } else if (v > 0) {  // level unknown: nudge it; the amp then reports the level
-      amp.volumeUp();
-      amp.volumeStop();
-    } else {
-      amp.volumeDown();
-      amp.volumeStop();
-    }
-  }
-  else if (c == "volup") startRamp(true);
-  else if (c == "voldown") startRamp(false);
-  else if (c == "volhold") {
-    if (rampActive) rampDeadline = millis() + RAMP_KEEPALIVE_MS;
-  }
-  else if (c == "volstop") {
-    amp.volumeStop();
-    rampActive = false;
-  }
+  else if (c == "volume") volume.set(v);
+  else if (c == "volstep") volume.step(v);
+  else if (c == "volup") volume.holdStart(1);
+  else if (c == "voldown") volume.holdStart(-1);
+  else if (c == "volhold") volume.holdKeepAlive();
+  else if (c == "volstop") volume.holdEnd();
   else if (c == "balance") amp.setBalance(v);
   else if (c == "balleft") amp.balanceLeft();
   else if (c == "balright") amp.balanceRight();
   else if (c == "bass") amp.setBass(v);
   else if (c == "treble") amp.setTreble(v);
-  else if (c == "input") amp.selectInput(v, server.arg("b") == "1");
+  else if (c == "input") {
+    const bool remembered = v <= 2 && balancedInput[v - 1];
+    amp.selectInput(v, server.hasArg("b") ? server.arg("b") == "1" : remembered);
+  }
   else if (c == "inputup") amp.inputUp();
   else if (c == "inputdown") amp.inputDown();
   else if (c == "tape") amp.setTapeMonitor(v != 0);
@@ -259,7 +294,12 @@ void handleCommand() {
     }
     onAmpInputName(input, name);
   }
-  else if (c == "raw") amp.sendRaw(server.arg("s"));
+  else if (c == "raw") {
+    if (const char* error = volume.sendRaw(server.arg("s"))) {
+      server.send(400, "text/plain", error);
+      return;
+    }
+  }
   else {
     server.send(400, "text/plain", "Unknown command");
     return;
@@ -267,32 +307,74 @@ void handleCommand() {
   server.send(200, "text/plain", "OK");
 }
 
-// ------------------------------------------------------------------ setup
+// ---- WiFi setup and factory reset ----
 
-void setupWiFi() {
-  WiFi.setHostname(HOSTNAME);
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.printf("Connecting to WiFi '%s'", WIFI_SSID);
+// These requests change who can reach the device. Requiring a custom header stops
+// other web sites from sending them through a visitor's browser.
+bool fromOurPage() {
+  if (!trustedRequest()) return false;
+  if (server.hasHeader("X-Azur851A")) return true;
+  server.send(403, "text/plain", "Missing X-Azur851A header");
+  return false;
+}
 
-  const uint32_t start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) {
-    setLed((millis() / 250) % 2 ? 255 : 0, (millis() / 250) % 2 ? 160 : 0, 0);
-    delay(250);
-    Serial.print('.');
-  }
+void sendResult(const char* error) {
+  if (error) server.send(400, "text/plain", error);
+  else server.send(200, "text/plain", "OK");
+}
 
-  if (WiFi.status() == WL_CONNECTED) {
-    WiFi.setAutoReconnect(true);
-    Serial.printf("\nConnected. Open http://%s or http://%s.local\n",
-                  WiFi.localIP().toString().c_str(), HOSTNAME);
-  } else {
-    WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASSWORD);
-    Serial.printf("\nWiFi failed. Join '%s' (password '%s') and open http://%s\n",
-                  AP_SSID, AP_PASSWORD, WiFi.softAPIP().toString().c_str());
+void handleWifiState() {
+  if (!trustedRequest()) return;
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", wifi.stateJson());
+}
+
+void handleWifiScan() {
+  if (!fromOurPage()) return;
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", wifi.scanJson(server.arg("start") == "1"));
+}
+
+void handleWifiConnect() {
+  if (fromOurPage()) sendResult(wifi.connectTo(server.arg("ssid"), server.arg("pass")));
+}
+
+void handleApPassword() {
+  if (fromOurPage()) sendResult(wifi.setApPassword(server.arg("pass")));
+}
+
+// Erases everything stored in flash (WiFi network, access point password, input
+// names) and restarts. Settings inside the amplifier itself are not touched.
+void factoryReset() {
+  Serial.println("Factory reset");
+  amp.stopNow();
+  delay(500);  // let the HTTP reply out
+  WiFi.mode(WIFI_OFF);
+  nvs_flash_deinit();
+  nvs_flash_erase();
+  ESP.restart();
+}
+
+void handleFactoryReset() {
+  if (!fromOurPage()) return;
+  server.send(200, "text/plain", "OK");
+  factoryReset();
+}
+
+void checkResetButton() {
+  static uint32_t pressedMs = 0;
+  static bool pressed = false;
+  if (digitalRead(RESET_BUTTON_PIN) == HIGH) {
+    pressed = false;
+  } else if (!pressed) {
+    pressed = true;
+    pressedMs = millis();
+  } else if (millis() - pressedMs > RESET_HOLD_MS) {
+    factoryReset();
   }
 }
+
+// ------------------------------------------------------------------ setup
 
 void setup() {
   Serial.begin(115200);
@@ -308,18 +390,34 @@ void setup() {
   amp.onLog(onAmpLog);
   amp.onInputName(onAmpInputName);
   amp.begin(Serial1, AMP_RX_PIN, AMP_TX_PIN);
+  amp.stopNow();  // in case a reset interrupted a volume change
   loadInputNames();
+  loadBalancedInputs();
 
-  setupWiFi();
+  pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
+  wifi.begin();
 
-  ArduinoOTA.setHostname(HOSTNAME);  // also starts mDNS
-  if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.setPassword(OTA_PASSWORD);
-  ArduinoOTA.begin();
+  // Uploads over WiFi replace the whole firmware, so only allow them with a password.
+  if (strlen(OTA_PASSWORD) > 0) {
+    ArduinoOTA.setHostname(HOSTNAME);  // also starts mDNS
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+    ArduinoOTA.onStart([]() { amp.stopNow(); });  // loop() doesn't run during an upload
+    ArduinoOTA.begin();
+  } else {
+    MDNS.begin(HOSTNAME);
+  }
   MDNS.addService("http", "tcp", 80);
 
   server.on("/", HTTP_GET, handleRoot);
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/cmd", HTTP_POST, handleCommand);
+  server.on("/api/wifi", HTTP_GET, handleWifiState);
+  server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+  server.on("/api/wifi/connect", HTTP_POST, handleWifiConnect);
+  server.on("/api/wifi/ap", HTTP_POST, handleApPassword);
+  server.on("/api/factory-reset", HTTP_POST, handleFactoryReset);
+  static const char* headers[] = { "X-Azur851A", "Origin" };
+  server.collectHeaders(headers, 2);
   server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
   server.begin();
 
@@ -335,7 +433,9 @@ void handleUsbSerial() {
   while (Serial.available()) {
     char c = (char)Serial.read();
     if (c == '\r' || c == '\n') {
-      if (line.length()) amp.sendRaw(line);
+      if (line.length()) {
+        if (const char* error = volume.sendRaw(line)) Serial.println(error);
+      }
       line = "";
     } else if (line.length() < 32) {
       line += c;
@@ -343,26 +443,15 @@ void handleUsbSerial() {
   }
 }
 
-void enforceVolumeLimit() {
-  static uint32_t lastFix = 0;
-  const Azur851A::State& s = amp.state();
-  if (VOLUME_LIMIT < 96 && s.volume > VOLUME_LIMIT && millis() - lastFix > 1000) {
-    lastFix = millis();
-    amp.volumeStop();
-    amp.setVolume(VOLUME_LIMIT);
-  }
-}
-
 void loop() {
   amp.loop();
+  volume.loop();
+  rememberBalancedInput();
+  wifi.loop();
   server.handleClient();
-  ArduinoOTA.handle();
+  if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.handle();
   handleUsbSerial();
 
-  if (rampActive && (int32_t)(millis() - rampDeadline) > 0) {
-    amp.volumeStop();
-    rampActive = false;
-  }
-  enforceVolumeLimit();
+  checkResetButton();
   updateLed();
 }
