@@ -35,7 +35,7 @@ void Azur851A::loop() {
     String& line = txQueue_[txHead_];
     port_->print(line);
     port_->print('\r');
-    if (logHandler_ && !(heartbeat_ && line == "#2,02,")) logHandler_(true, line.c_str());
+    if (logHandler_ && !txQuiet_[txHead_]) logHandler_(true, line.c_str());
     txHead_ = (txHead_ + 1) % TX_QUEUE_LEN;
     txCount_--;
     lastTxMs_ = millis();
@@ -56,9 +56,9 @@ void Azur851A::checkLink() {
   const uint32_t now = millis();
   if (link_ == LINK_IDLE) {
     if (txCount_ == 0 && now - linkMs_ > HEARTBEAT_MS && (!state_.lastRxMs || now - state_.lastRxMs > HEARTBEAT_MS)) {
-      heartbeat_ = true;
       pings_ = 1;
-      send(2, 2);
+      quietPongs_ = 0;
+      ping();
       link_ = LINK_PINGED;
       linkMs_ = now;
     }
@@ -67,7 +67,8 @@ void Azur851A::checkLink() {
     if (link_ == LINK_WAITING) pings_ = 0;
     if (pings_ < 2) {
       pings_++;
-      send(2, 2);
+      quietPongs_ = 0;
+      ping();
       link_ = LINK_PINGED;
     } else {
       link_ = LINK_IDLE;
@@ -88,7 +89,6 @@ void Azur851A::checkLink() {
 void Azur851A::heardFromAmp() {
   state_.lastRxMs = notZero(millis());
   link_ = LINK_IDLE;
-  heartbeat_ = false;
   if (state_.noReply) {
     state_.noReply = false;
     volumeStop();  // harmless, and the amp may answer it with its volume
@@ -118,11 +118,12 @@ bool Azur851A::send(uint8_t group, uint8_t number, const char* data, bool coales
 
 // Refuses new frames when full, so that nothing already queued is lost. The last
 // slot is kept for Volume Stop, which must always fit.
-bool Azur851A::enqueue(const String& line) {
+bool Azur851A::enqueue(const String& line, bool quiet) {
   const bool stop = line.startsWith("#1,16,");
   if (stop && txCount_ > 0 && txQueue_[(txHead_ + txCount_ - 1) % TX_QUEUE_LEN].startsWith("#1,16,")) return true;
   if (txCount_ >= (stop ? TX_QUEUE_LEN : TX_QUEUE_LEN - 1)) return false;
   txQueue_[(txHead_ + txCount_) % TX_QUEUE_LEN] = line;
+  txQuiet_[(txHead_ + txCount_) % TX_QUEUE_LEN] = quiet;
   txCount_++;
   return true;
 }
@@ -197,8 +198,15 @@ bool Azur851A::setTreble(int level) {
 bool Azur851A::setDirect(bool on)      { return send(1, 26, on ? "1" : "0"); }
 
 bool Azur851A::requestVersions() {
-  heartbeat_ = false;  // asked for, so show the reply in the log
+  if (txCount_ + 2 >= TX_QUEUE_LEN) return false;  // both or neither
+  quietPongs_ = 0;                                 // show the replies in the log
   return send(2, 1) && send(2, 2);
+}
+
+bool Azur851A::ping() {
+  if (!enqueue("#2,02,", true)) return false;
+  quietPongs_++;
+  return true;
 }
 
 // Command data is limited to 10 characters: "<n>," + up to 8 name characters.
@@ -227,7 +235,8 @@ bool Azur851A::sendRaw(const String& line) {
 // -------------------------------------------------------------- receiving
 
 void Azur851A::handleLine(const char* line) {
-  if (logHandler_ && !(heartbeat_ && strncmp(line, "#3,02,", 6) == 0)) logHandler_(false, line);
+  if (quietPongs_ > 0 && strncmp(line, "#3,02,", 6) == 0) quietPongs_--;
+  else if (logHandler_) logHandler_(false, line);
 
   const char* p = line + 1;  // skip '#'
   char* end;
@@ -236,24 +245,33 @@ void Azur851A::handleLine(const char* line) {
   p = end + 1;
   long number = strtol(p, &end, 10);
   if (end == p || (*end != ',' && *end != '\0')) return;
-  if (group < 3 || group > 5) return;  // not something the amp says, so not a sign of life
-  heardFromAmp();
   const char* data = (*end == ',') ? end + 1 : "";
 
+  bool valid = false;  // noise is not a sign of life
   switch (group) {
-    case 3: handleSetupReply(number, data); break;
-    case 4: handleUpdate(number, data); break;
+    case 3: valid = handleSetupReply(number, data); break;
+    case 4: valid = handleUpdate(number, data); break;
     case 5:
+      valid = number >= 1 && number <= 9;
+      if (!valid) break;
       state_.lastError = number;
       state_.lastErrorMs = millis();
       break;
   }
+  if (valid) heardFromAmp();
 }
 
-void Azur851A::handleSetupReply(int number, const char* data) {
+bool Azur851A::handleSetupReply(int number, const char* data) {
   switch (number) {
-    case 1: state_.softwareVersion = data; break;
-    case 2: state_.protocolVersion = data; break;
+    case 1:
+      if (!isdigit((unsigned char)data[0])) return false;
+      state_.softwareVersion = data;
+      return true;
+    case 2:
+      if (!isdigit((unsigned char)data[0])) return false;
+      state_.protocolVersion = data;
+      state_.pongs++;
+      return true;
     case 3: {
       int input = atoi(data);
       const char* comma = strchr(data, ',');
@@ -262,58 +280,65 @@ void Azur851A::handleSetupReply(int number, const char* data) {
         name.trim();  // the amp pads names with spaces
         state_.inputNames[input - 1] = name;
         if (nameHandler_) nameHandler_(input, name);
+        return true;
       }
-      break;
+      return false;
     }
   }
+  return false;
 }
 
 // Ignores empty, garbled and out-of-range levels: later steps build on this value.
-void Azur851A::handleVolume(const char* data) {
+bool Azur851A::handleVolume(const char* data) {
   char* end;
   const long level = strtol(data, &end, 10);
-  if (end == data || *end != '\0' || level < 0 || level > 96) return;
+  if (end == data || *end != '\0' || level < 0 || level > 96) return false;
   state_.volume = level;
   state_.volumeFresh = true;
   state_.volumeReports++;
   state_.recentLevels[state_.volumeReports % 16] = level;
+  return true;
 }
 
 // Stores a reported value, ignoring anything empty, garbled or out of range.
-static void store(int8_t& field, const char* data, int lo, int hi) {
+static bool store(int8_t& field, const char* data, int lo, int hi) {
   char* end;
   const long v = strtol(data, &end, 10);
-  if (end != data && *end == '\0' && v >= lo && v <= hi) field = (int8_t)v;
+  if (end == data || *end != '\0' || v < lo || v > hi) return false;
+  field = (int8_t)v;
+  return true;
 }
 
-void Azur851A::handleUpdate(int number, const char* data) {
+bool Azur851A::handleUpdate(int number, const char* data) {
   if (number >= 1 && number <= 7) {
+    if (data[0] != '\0' && strcmp(data, "0") != 0 && strcmp(data, "1") != 0) return false;
     state_.input = number;
     state_.inputBalanced = (number <= 2 && data[0] == '1') ? 1 : 0;
     if (inputHandler_) inputHandler_(number, state_.inputBalanced == 1);
-    return;
+    return true;
   }
 
   switch (number) {
-    case 8:  store(state_.tapeMonitor, data, 0, 1); break;
+    case 8:  return store(state_.tapeMonitor, data, 0, 1);
     case 11:
-      store(state_.power, data, 0, 1);
+      if (!store(state_.power, data, 0, 1)) return false;
       if (state_.power == 0) state_.volumeRamp = 0;
-      break;
-    case 12: store(state_.mute, data, 0, 1); break;
-    case 13: handleVolume(data); break;
-    case 14: state_.volumeRamp = 1; state_.volumeFresh = false; break;
-    case 15: state_.volumeRamp = -1; state_.volumeFresh = false; break;
-    case 16: state_.volumeRamp = 0; handleVolume(data); break;
-    case 17: store(state_.balance, data, 0, 16); break;
-    case 20: store(state_.lcd, data, 0, 2); break;
-    case 21: store(state_.speakers, data, 0, 2); break;
-    case 22: store(state_.headphones, data, 0, 1); break;
-    case 23: store(state_.abusInput, data, 1, 8); break;
-    case 24: store(state_.bass, data, 0, 30); break;
-    case 25: store(state_.treble, data, 0, 30); break;
-    case 26: store(state_.direct, data, 0, 1); break;
+      return true;
+    case 12: return store(state_.mute, data, 0, 1);
+    case 13: return handleVolume(data);
+    case 14: state_.volumeRamp = 1; state_.volumeFresh = false; return true;
+    case 15: state_.volumeRamp = -1; state_.volumeFresh = false; return true;
+    case 16: state_.volumeRamp = 0; return handleVolume(data);
+    case 17: return store(state_.balance, data, 0, 16);
+    case 20: return store(state_.lcd, data, 0, 2);
+    case 21: return store(state_.speakers, data, 0, 2);
+    case 22: return store(state_.headphones, data, 0, 1);
+    case 23: return store(state_.abusInput, data, 1, 8);
+    case 24: return store(state_.bass, data, 0, 30);
+    case 25: return store(state_.treble, data, 0, 30);
+    case 26: return store(state_.direct, data, 0, 1);
   }
+  return false;
 }
 
 const char* Azur851A::errorText(int code) {

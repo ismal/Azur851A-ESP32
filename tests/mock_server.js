@@ -22,12 +22,12 @@ function page() {
   return text.slice(text.indexOf('R"rawliteral(') + 13, text.lastIndexOf(')rawliteral"'));
 }
 
-let amp, log, seq, requests, ramp, rampEnds, lastRx;
+let amp, log, seq, requests, ramp, rampEnds, holdId, lastRx;
 const control = { offline: 0, stall: 0, delay: 0 };
 const balanced = {};
 const wifi = {
   connected: false, connecting: false, ssid: '', ip: '', host: 'azur851a', ap: true, apSsid: 'CA851A',
-  apDefault: true, trial: '', trialSsid: '', trialError: '',
+  apDefault: true, unsaved: false, trial: '', trialSsid: '', trialError: '',
 };
 let password = DEFAULT_PASSWORD, scanStarted = 0;
 
@@ -65,13 +65,13 @@ function command(p) {
     if (amp.noReply) return [200, 'OK'];
     amp[c] = v; addLog(1, c + ' ' + v); addLog(0, c + ' ' + v);
   } else if (c === 'volume') {
-    if (p.has('was') && (amp.noReply || amp.volume < 0 || Math.abs(amp.volume - p.get('was')) > 3))
+    if (p.has('was') && (amp.noReply || amp.volume < 0 || amp.ramp || amp.volume !== +p.get('was')))
       return [409, 'The volume has changed in the meantime, try again.'];
     setVolume(v);
   } else if (c === 'volstep') setVolume((amp.volume < 0 ? 20 : amp.volume) + v);
-  else if (c === 'volup' || c === 'voldown') { ramp = c === 'volup' ? 1 : -1; rampEnds = Date.now() + 700; }
-  else if (c === 'volhold') { if (ramp) rampEnds = Date.now() + 700; }
-  else if (c === 'volstop') ramp = 0;
+  else if (c === 'volup' || c === 'voldown') { ramp = c === 'volup' ? 1 : -1; rampEnds = Date.now() + 700; holdId = p.get('id'); }
+  else if (c === 'volhold') { if (ramp && holdId === p.get('id')) rampEnds = Date.now() + 700; }
+  else if (c === 'volstop') { if (!p.has('id') || holdId === p.get('id')) ramp = 0; }
   else if (c === 'input') {
     amp.input = v; amp.inputBalanced = v > 2 ? 0 : p.has('b') ? +p.get('b') : balanced[v] || 0;
     balanced[v] = amp.inputBalanced; addLog(0, '#4,0' + v);
@@ -120,7 +120,7 @@ function settings(route, p) {
 
 function state(since) {
   return JSON.stringify({
-    ...amp, volume: amp.noReply ? -1 : amp.volume, volFresh: amp.volume >= 0 && !amp.noReply && !amp.ramp ? 1 : 0,
+    ...amp, volume: amp.noReply ? -1 : amp.volume, volTarget: amp.noReply || amp.ramp ? -1 : amp.volume,
     error: 0, errorText: '', errorAge: -1, rxAge: lastRx ? Date.now() - lastRx : -1, volLimit: LIMIT, rssi: -55,
     uptime: Math.floor((Date.now() - started) / 1000), seq, log: log.filter(l => l.n > since),
   });

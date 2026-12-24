@@ -3,7 +3,7 @@
     python tests/run_tests.py
 
 Needs a C++17 compiler: g++ or clang++ (or one named in CXX), or on Windows the
-Visual Studio Build Tools.
+Visual Studio Build Tools. The tests of the web page need Node.js.
 """
 import glob, os, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -42,9 +42,9 @@ def build_and_run(name, sources, build, compiler):
     files = [str(TESTS / f"{name}.cpp")] + [str(ROOT / s) for s in sources]
     includes = [f"-I{p}" for p in (TESTS / "stubs", TESTS, ROOT, build)]
     if msvc:
-        flags = ["-nologo", "-EHsc", "-std:c++17", "-D_CRT_SECURE_NO_WARNINGS", "-Fe:test.exe"]
+        flags = ["-nologo", "-O2", "-EHsc", "-std:c++17", "-D_CRT_SECURE_NO_WARNINGS", "-Fe:test.exe"]
     else:
-        flags = ["-std=c++17", "-o", "test.exe"]
+        flags = ["-std=c++17", "-O2", "-o", "test.exe"]
     result = subprocess.run(command + flags + includes + files, cwd=folder, env=env, capture_output=True, text=True)
     if result.returncode:
         return False, f"{name}: does not compile\n{result.stdout}{result.stderr}"
@@ -52,6 +52,16 @@ def build_and_run(name, sources, build, compiler):
         result = subprocess.run([str(folder / "test.exe")], cwd=folder, capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         return False, f"{name}: still running after a minute\n"
+    return result.returncode == 0, result.stdout + result.stderr
+
+
+def run_page_tests():
+    if not shutil.which("node"):
+        return False, "web page: NOT TESTED, Node.js is not installed\n"
+    try:
+        result = subprocess.run(["node", str(TESTS / "test_page.js")], capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except subprocess.TimeoutExpired:
+        return False, "web page: still running after a minute\n"
     return result.returncode == 0, result.stdout + result.stderr
 
 
@@ -65,7 +75,9 @@ def main():
         assert page in sketch
         (build / "sketch.inc").write_text(sketch.replace(page, 'const char INDEX_HTML[] = "the page";'), encoding="utf-8")
         with ThreadPoolExecutor() as pool:
+            page_result = pool.submit(run_page_tests)
             results = list(pool.map(lambda p: build_and_run(p[0], p[1], build, compiler), PROGRAMS.items()))
+            results.append(page_result.result())
     for _, output in results:
         print(output, end="")
     return 0 if all(ok for ok, _ in results) else 1

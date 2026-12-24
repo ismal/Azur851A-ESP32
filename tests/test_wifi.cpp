@@ -34,6 +34,9 @@ void testAccessPointAfterSetup() {
   { fresh(); WifiSetup w; setUpHome(w); run(w, 5); w.setApPassword("new-ap-pass"); run(w, 5);
     CHECK(w.apActive() && WiFi.apPassword == DEFAULT_AP_PASSWORD);
     run(w, 60); CHECK(!w.apActive()); WiFi.air.clear(); run(w, 25); CHECK(w.apActive() && WiFi.apPassword == "new-ap-pass"); }
+  // The home network disappears in that minute: it stays on, with the new password
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 20); w.setApPassword("new-ap-pass"); run(w, 5); WiFi.air.clear(); run(w, 100);
+    CHECK(w.apActive() && WiFi.ap && WiFi.apPassword == "new-ap-pass"); }
   // It could not be started: keep trying
   { fresh(); WiFi.apBroken = true; WifiSetup w; w.begin(); run(w, 12); CHECK(!w.apActive()); WiFi.apBroken = false; run(w, 6); CHECK(w.apActive()); }
   { fresh(); WiFi.apBroken = true; WifiSetup w; setUpHome(w); WiFi.apBroken = false; run(w, 30); CHECK(w.connected() && !w.apActive()); }
@@ -48,11 +51,18 @@ void testRemembering() {
     CHECK(w.connected() && WiFi.joined == "Home"); CHECK(says(w, "\"trialSsid\":\"Nope\"")); }
   // Saving fails: works for now, tells the user, and keeps what was saved before
   { std::string before = flash.data["net/sta"]; WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WiFi.air["Other"] = "otherpass"; WifiSetup w; w.begin(); run(w, 5);
-    flash.broken = true; w.connectTo("Other", "otherpass"); run(w, 5); CHECK(w.connected() && says(w, "could not be saved"));
+    flash.broken = true; w.connectTo("Other", "otherpass"); run(w, 5); CHECK(w.connected() && says(w, "\"unsaved\":true") && w.unsaved());
     CHECK(flash.data["net/sta"] == before); CHECK(w.setApPassword("new-ap-pass") != nullptr); CHECK(!w.forget()); flash.broken = false; }
   // Damaged data counts as no network
   for (std::string bad : { std::string("\x09Home"), std::string("\x00Home", 5), std::string(120, 'x'), std::string("\x04") }) {
     fresh(); flash.data["net/sta"] = bad; WifiSetup w; w.begin(); CHECK(w.apActive()); }
+  // After an update from the first version, which saved the name and password separately
+  { fresh(); flash.data["net/ssid"] = "Home"; flash.data["net/pass"] = "homepass1"; flash.broken = true;
+    { WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected()); CHECK(flash.data.count("net/ssid") && flash.data.count("net/pass")); }
+    flash.broken = false; WiFi.disconnect();
+    { WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected() && !w.apActive()); }
+    CHECK(flash.data["net/sta"] == std::string("\x04") + "Homehomepass1"); CHECK(!flash.data.count("net/ssid") && !flash.data.count("net/pass"));
+    WiFi.disconnect(); WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected()); }
   // Open network, and a full-length name and password
   { fresh(); WiFi.air["Open"] = ""; { WifiSetup w; w.begin(); w.connectTo("Open", ""); run(w, 10); CHECK(w.connected()); }
     WiFi.disconnect(); WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected() && WiFi.joined == "Open"); }

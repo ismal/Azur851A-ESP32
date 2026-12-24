@@ -45,6 +45,13 @@ static bool isHexKey(const String& p) {
 // The network name and password are stored together as one value, so that a power cut
 // can't leave a new name with an old password: <name length><name><password>
 void WifiSetup::loadNetwork() {
+  if (!prefs_.isKey("sta")) {
+    // Earlier versions stored them separately. Move them over.
+    ssid_ = prefs_.getString("ssid", "");
+    password_ = prefs_.getString("pass", "");
+    if (ssid_.length()) saveNetwork();  // if that fails, the old values stay
+    return;
+  }
   uint8_t data[1 + 32 + 64];
   const size_t length = prefs_.getBytesLength("sta");
   if (length < 2 || length > sizeof(data) || prefs_.getBytes("sta", data, sizeof(data)) != length) return;
@@ -60,8 +67,12 @@ bool WifiSetup::saveNetwork() {
   data[0] = ssid_.length();
   memcpy(data + 1, ssid_.c_str(), ssid_.length());
   memcpy(data + 1 + ssid_.length(), password_.c_str(), password_.length());
-  return prefs_.putBytes("sta", data, length) == length &&
-         prefs_.getBytes("sta", check, sizeof(check)) == length && memcmp(data, check, length) == 0;
+  if (prefs_.putBytes("sta", data, length) != length || prefs_.getBytes("sta", check, sizeof(check)) != length ||
+      memcmp(data, check, length) != 0) return false;
+  for (const char* old : { "ssid", "pass" }) {
+    if (prefs_.isKey(old)) prefs_.remove(old);
+  }
+  return true;
 }
 
 bool WifiSetup::forget() {
@@ -87,8 +98,10 @@ void WifiSetup::begin() {
 void WifiSetup::startAp() {
   apStopPending_ = false;
   apWanted_ = true;
-  if (apOn_) return;
+  if (apOn_ && apInUse_ == apPassword_) return;
+  if (apOn_) WiFi.softAPdisconnect(true);  // restart it with the new password
   apTriedMs_ = millis();
+  apInUse_ = apPassword_;
   apOn_ = WiFi.softAP(AP_SSID, apPassword_.c_str());
   Serial.printf("Access point '%s' %s, open http://%s\n", AP_SSID, apOn_ ? "started" : "FAILED",
                 WiFi.softAPIP().toString().c_str());
@@ -122,7 +135,7 @@ void WifiSetup::onJoined() {
     ssid_ = trySsid_;
     password_ = tryPassword_;
     trial_ = TRIAL_OK;
-    if (!saveNetwork()) trialError_ = "The network could not be saved, so it will be forgotten at the next restart.";
+    unsaved_ = !saveNetwork();
     stopApLater();
   } else {
     stopAp();
@@ -164,10 +177,9 @@ void WifiSetup::loop() {
   }
   if (apRestartPending_ && now - actionMs_ > REPLY_MS) {
     apRestartPending_ = false;
-    if (apOn_ && !apStopPending_) {  // if it is about to stop, let the page finish
-      stopAp();
-      startAp();
-    }
+    // If it is about to stop, let the page finish. If it then has to stay on after all,
+    // startAp() is called again and restarts it.
+    if (apOn_ && !apStopPending_) startAp();
   }
   if (trialPending_) return;
 
@@ -237,6 +249,8 @@ String WifiSetup::stateJson() const {
   jsonText(o, AP_SSID);
   o += ",\"apDefault\":";
   o += apPassword_ == DEFAULT_AP_PASSWORD ? "true" : "false";
+  o += ",\"unsaved\":";
+  o += unsaved_ ? "true" : "false";
   o += ",\"trial\":";
   jsonText(o, TRIALS[trial_]);
   o += ",\"trialSsid\":";

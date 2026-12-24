@@ -16,6 +16,7 @@ public:
   bool connecting() const { return attempting_; }
   bool reconnecting() const { return attempting_ && wasConnected_; }
   bool apActive() const { return apOn_; }
+  bool unsaved() const { return unsaved_; }           // the network will be forgotten at a restart
 
   String stateJson() const;
   String scanJson(bool start);  // start = begin a new scan; otherwise progress / results
@@ -44,6 +45,7 @@ private:
   String ssid_, password_;            // remembered network, empty = none
   String trySsid_, tryPassword_;      // network of the current attempt
   String apPassword_;
+  String apInUse_;                    // password that the running access point was started with
 
   Trial trial_ = TRIAL_NONE;          // result of the last connectTo()
   String trialSsid_;
@@ -52,6 +54,7 @@ private:
   bool attempting_ = false;
   bool connected_ = false;
   bool wasConnected_ = false;
+  bool unsaved_ = false;
   bool apOn_ = false;
   bool apWanted_ = false;             // on, or should be
   bool apRestartPending_ = false;

@@ -38,6 +38,7 @@ public:
     uint32_t lastErrorMs = 0;
     uint32_t lastRxMs = 0;         // 0 = nothing received yet
     bool noReply = false;          // the amp stopped answering
+    uint32_t pongs = 0;            // counts the replies to ping()
   };
 
   typedef void (*LogHandler)(bool tx, const char* line);
@@ -78,6 +79,8 @@ public:
 
   // Group 2: setup commands
   bool requestVersions();
+  bool sending() const { return txCount_ > 0; }  // commands are still waiting
+  bool ping();                       // always answered if the amp is there; stays out of the log
   static bool validInputName(const String& name);   // 1-8 plain characters
   bool setInputName(int input, const String& name); // 1..8, name must be valid
 
@@ -94,11 +97,12 @@ private:
   static const size_t RX_BUF_LEN = 32;
 
   bool send(uint8_t group, uint8_t number, const char* data = "", bool coalesce = false);
-  bool enqueue(const String& line);
+  bool enqueue(const String& line, bool quiet = false);
   void handleLine(const char* line);
-  void handleSetupReply(int number, const char* data);
-  void handleUpdate(int number, const char* data);
-  void handleVolume(const char* data);
+  // These return false for anything the amp wouldn't say.
+  bool handleSetupReply(int number, const char* data);
+  bool handleUpdate(int number, const char* data);
+  bool handleVolume(const char* data);
   void checkLink();
   void heardFromAmp();
 
@@ -112,6 +116,7 @@ private:
   size_t rxLen_ = 0;
 
   String txQueue_[TX_QUEUE_LEN];
+  bool txQuiet_[TX_QUEUE_LEN];       // keep it out of the log
   uint8_t txHead_ = 0;
   uint8_t txCount_ = 0;
   uint32_t lastTxMs_ = 0;
@@ -119,5 +124,5 @@ private:
   enum Link { LINK_IDLE, LINK_WAITING, LINK_PINGED } link_ = LINK_IDLE;
   uint32_t linkMs_ = 0;              // when the unanswered frame was sent
   uint8_t pings_ = 0;                // unanswered in a row
-  bool heartbeat_ = false;           // that frame was a heartbeat, keep it out of the log
+  uint8_t quietPongs_ = 0;           // replies to ping() still to come
 };

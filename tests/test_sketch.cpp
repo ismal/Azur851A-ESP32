@@ -59,18 +59,25 @@ void testValues() {
 }
 
 void testVolume() {
-  CHECK(command({ { "c", "volume" }, { "v", "30" } }) == 200); run(300); CHECK(state("\"volFresh\":1"));
+  CHECK(command({ { "c", "volume" }, { "v", "30" } }) == 200); run(300); CHECK(!state("\"volTarget\":-1"));
   // A change that starts from an old level is refused
   CHECK(command({ { "c", "volume" }, { "v", "31" }, { "was", "30" } }) == 200); run(300);
   Serial1.feed("#4,13,10\r"); ampVolume = 10; run(5);
   CHECK(command({ { "c", "volume" }, { "v", "32" }, { "was", "31" } }) == 409); CHECK(command({ { "c", "volume" }, { "v", "32" }, { "was", "x" } }) == 400);
   run(300); CHECK(ampVolume == 10);
   CHECK(command({ { "c", "volume" }, { "v", "11" }, { "was", "10" } }) == 200); run(300); CHECK(ampVolume == 11);
+  // Not even a little louder when the sender meant quieter
+  Serial1.feed("#4,13,47\r"); ampVolume = 47; run(5); CHECK(command({ { "c", "volume" }, { "v", "49" }, { "was", "50" } }) == 409);
+  CHECK(command({ { "c", "volume" }, { "v", "40" } }) == 200); CHECK(state("\"volume\":47") && state("\"volTarget\":40")); run(300); CHECK(state("\"volume\":40"));
+  // Holds of two phones
+  CHECK(command({ { "c", "voldown" }, { "id", "x" } }) == 400); CHECK(command({ { "c", "voldown" }, { "id", "7" } }) == 200); run(300);
+  CHECK(command({ { "c", "volstop" }, { "id", "8" } }) == 200); int at = ampVolume; run(300); CHECK(ampVolume < at);
+  CHECK(command({ { "c", "volhold" }, { "id", "8" } }) == 200); run(600); at = ampVolume; run(500); CHECK(ampVolume == at);
   CHECK(command({ { "c", "volume" }, { "v", "96" } }) == 200); run(300); CHECK(ampVolume == VOLUME_LIMIT);
   // The amp stops answering
-  ampAnswers = false; run(12000); CHECK(state("\"noReply\":1") && state("\"volFresh\":0") && state("\"volume\":-1"));
+  ampAnswers = false; run(12000); CHECK(state("\"noReply\":1") && state("\"volTarget\":-1") && state("\"volume\":-1"));
   CHECK(command({ { "c", "volume" }, { "v", "59" }, { "was", "60" } }) == 409);
-  ampAnswers = true; run(12000); CHECK(state("\"noReply\":0") && state("\"volFresh\":1"));
+  ampAnswers = true; run(12000); CHECK(state("\"noReply\":0") && !state("\"volTarget\":-1"));
 }
 
 void testTooManyCommands() {

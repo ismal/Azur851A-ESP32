@@ -2,6 +2,10 @@
 // the amp driver against a simulated 851A.
 #include "testing.h"
 #include "VolumeControl.h"
+#include <algorithm>
+#include <deque>
+#include <map>
+#include <random>
 
 // Like the real amp, it keeps raising the volume after Volume Up until Volume Stop.
 struct Amp {
@@ -14,13 +18,18 @@ struct Amp {
   int losesFrames = 0;         // number of commands that get lost
   std::vector<std::string> got;
   uint32_t rampMs = 0;
+  int replyDelay = 0;          // ms
+  std::deque<std::pair<uint32_t, std::string>> replies;
+  std::function<void(int)> onSet;  // called before a "go to level" is carried out
 
   Amp() { port.sink = [this](std::string f) { receive(f); }; }
 
   void say(const char* format, int value = 0) {
     char line[32];
     snprintf(line, sizeof(line), format, value);
-    if (!unplugged && !mutedReplies) port.feed(line);
+    if (unplugged || mutedReplies) return;
+    if (replyDelay) replies.push_back({ fakeMs + replyDelay, line });
+    else port.feed(line);
   }
   void turnKnob(int level) { volume = level; say("#4,13,%02d\r", level); }
 
@@ -28,13 +37,14 @@ struct Amp {
     if (unplugged) return;
     if (f != "#2,02,") got.push_back(f);
     if (losesFrames > 0) { losesFrames--; return; }
-    if (f.rfind("#1,13,", 0) == 0) { volume = atoi(f.c_str() + 6); say("#4,13,%02d\r", volume); }
+    if (f.rfind("#1,13,", 0) == 0) { if (onSet) onSet(atoi(f.c_str() + 6)); volume = atoi(f.c_str() + 6); say("#4,13,%02d\r", volume); }
     else if (f == "#1,14,") { ramp = 1; volumeUps++; say("#4,14,\r"); }
     else if (f == "#1,15,") { ramp = -1; say("#4,15,\r"); }
     else if (f == "#1,16,") { bool was = ramp != 0; ramp = 0; if (was || stopReplies) say("#4,16,%02d\r", volume); }
     else if (f == "#2,02,") say("#3,02,1.0\r");
   }
   void tick() {
+    while (!replies.empty() && (int32_t)(fakeMs - replies.front().first) >= 0) { port.feed(replies.front().second); replies.pop_front(); }
     if (ramp && fakeMs - rampMs >= 50) {
       rampMs = fakeMs;
       volume = constrain(volume + ramp, 0, 96);
@@ -127,7 +137,7 @@ void testChangesElsewhere() {
     r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
   // The amp passes through the levels in between on its way down: - still goes lower
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
-    r.amp.say("#4,13,54\r"); r.run(20); r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
+    r.amp.say("#4,13,54\r"); r.run(20); r.control.step(-1); r.run(3000); CHECK(r.amp.volume == 9); }
   // A louder report than requested, and no confirmation: don't trust either
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
     r.amp.say("#4,13,54\r"); r.run(2000); r.amp.highest = 10; r.control.step(-1); r.run(3000); CHECK(r.amp.highest == 10); }
@@ -196,13 +206,101 @@ void testQueue() {
     CHECK(r.amp.got.size() == 4 && r.amp.volume == 25); }
 }
 
+// Findings of the second review
+void testConfirmedLevels() {
+  // 10 is followed by 55 before it was sent, the 55 is lost, someone turns the amp to 10
+  { Rig r; r.learn(); r.driver.inputUp(); r.control.set(10); r.control.set(55); r.amp.losesFrames = 3; r.run(200);
+    r.amp.losesFrames = 0; r.amp.turnKnob(10); r.amp.highest = 10; r.run(20); r.control.step(-1); r.run(4000); CHECK(r.amp.highest == 10); }
+  { Rig r; r.learn(); r.driver.inputUp(); r.control.set(10); r.control.set(55); while (r.amp.got.empty()) r.run(1);
+    r.amp.losesFrames = 1; r.run(60); r.amp.turnKnob(10); r.amp.highest = 10; r.run(20); r.control.step(-1); r.run(4000);
+    CHECK(r.amp.highest == 10); }
+  // The amp ramps down by hand while a request is waiting for its reply
+  { Rig r; r.learn(); r.amp.losesFrames = 1; r.control.set(55); r.run(60); r.amp.say("#4,15,\r"); r.amp.volume = r.amp.highest = 10; r.run(20);
+    CHECK(r.known() == -1); r.control.step(-1); r.run(4000); CHECK(r.amp.highest == 10); }
+  // The cable is out for just a few seconds
+  { Rig r(96, 55); r.learn(); r.run(5500); r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10; r.run(3000); r.amp.unplugged = false; r.run(1000);
+    r.control.step(-1); r.run(1000); CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
+  // The same, while the reply to the regular question is still on its way
+  { Rig r(96, 55); r.learn(); r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10; r.run(4500); r.amp.unplugged = false; r.amp.replyDelay = 60;
+    r.amp.say("#3,02,1.0\r"); r.run(30); r.control.step(-1); r.run(2000); CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
+  // The button was released before the level was found out
+  { Rig r; r.amp.stopReplies = false; r.control.holdStart(1); r.run(100); r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume == 30); }
+  // Two phones: only the one that started the hold can keep it going or stop it
+  { Rig r; r.learn(); r.control.holdStart(-1, 1); r.run(100); r.control.holdStart(1, 2);
+    for (int i = 0; i < 12; i++) { r.run(250); r.control.holdKeepAlive(1); } CHECK(r.amp.volume <= 36); }
+  { Rig r; r.learn(); r.control.holdStart(-1, 1); r.run(400); r.control.holdEnd(2); int at = r.amp.volume; r.run(400); CHECK(r.amp.volume < at);
+    r.control.holdEnd(); r.run(100); at = r.amp.volume; r.run(500); CHECK(r.amp.volume == at); }
+  // A drag that started from another level does nothing, also if that is found out late
+  { Rig r(96, 50); r.learn(); r.control.setFrom(50, 49); r.run(300); CHECK(r.amp.volume == 49);
+    r.amp.turnKnob(47); r.amp.highest = 47; r.run(20); r.control.setFrom(49, 48); r.run(3000); CHECK(r.amp.volume == 47); }
+  { Rig r(96, 50); r.learn(); r.run(3000); r.amp.volume = r.amp.highest = 10; r.control.setFrom(50, 45); r.run(3000); CHECK(r.amp.volume == 10); }
+  // A long drag, with the next change sent before the last one is confirmed
+  { Rig r(96, 50); r.learn(); r.amp.replyDelay = 70; for (int v = 49; v >= 40; v--) { r.control.setFrom(v + 1, v); r.run(30); } r.run(1000); CHECK(r.amp.volume == 40); }
+  // Changes that had to wait still happen when the queue was full at that moment
+  { Rig r; r.learn(); r.amp.replyDelay = 100; r.control.step(1); r.run(10); r.control.step(1); while (r.driver.inputUp()) {}
+    r.run(1500); CHECK(r.amp.volume == 32); }
+  { Rig r(40); r.learn(); r.run(1500); while (r.driver.inputUp()) {} r.amp.turnKnob(70); r.run(3000); CHECK(r.amp.volume == 40); }
+  // The clock moves on in the middle of a loop
+  { Rig r; r.learn(); r.amp.mutedReplies = true; r.control.set(40); r.run(60); r.amp.mutedReplies = false; r.driver.onLog([](bool, const char*) { fakeMs++; });
+    r.amp.say("#4,13,35\r"); r.run(5); CHECK(r.known() == 40); }
+}
+
+// Whatever happens at the amp, to the cable and on the phones: a step or drag never makes
+// it more than a few steps louder than it really was in the last moments, and never
+// builds on a level that was asked for as such but not reached.
+void testAnything() {
+  int commands = 0, jumps = 0, wentUp = 0;
+  for (int seed = 0; seed < 400; seed++) {
+    std::mt19937 random(seed);
+    auto chance = [&](int oneIn) { return random() % oneIn == 0; };
+    Rig r(96, 5 + random() % 80);
+    const bool onlyQuieter = seed % 2;
+    std::map<int, uint32_t> asked;  // level -> when; it may have to wait in the queue
+    std::deque<int> recent;  // real levels of the last moments
+    r.amp.onSet = [&](int level) {
+      const int most = *std::max_element(recent.begin(), recent.end());
+      commands++;
+      if (level > most + (onlyQuieter ? 0 : 3) && !(asked.count(level) && fakeMs - asked[level] < 2000)) { if (!jumps++) printf("seed %d: %d -> %d\n", seed, r.amp.volume, level); }
+    };
+    r.amp.replyDelay = random() % 80;
+    for (int ms = 0; ms < 40000; ms++) {
+      if (ms % 10 == 0) {
+        if (chance(300)) r.amp.turnKnob(random() % 97);
+        if (chance(400)) r.amp.volume = random() % 97;                                    // changed, but the report was lost
+        if (chance(500)) { r.amp.ramp = chance(2) ? 1 : -1; r.amp.say(r.amp.ramp > 0 ? "#4,14,\r" : "#4,15,\r"); }
+        if (r.amp.ramp && chance(50)) { r.amp.ramp = 0; r.amp.say("#4,16,%02d\r", r.amp.volume); }
+        if (chance(400)) r.amp.unplugged = !r.amp.unplugged;
+        if (r.amp.unplugged && chance(200)) r.amp.unplugged = false;
+        if (chance(300)) r.amp.mutedReplies = !r.amp.mutedReplies;
+        if (r.amp.mutedReplies && chance(100)) r.amp.mutedReplies = false;
+        if (chance(200)) r.amp.losesFrames = 1 + random() % 3;
+        if (chance(60)) r.control.step(onlyQuieter || chance(2) ? -1 : 1);
+        if (chance(150)) r.control.holdStart(onlyQuieter || chance(2) ? -1 : 1, 1 + random() % 2);
+        if (chance(20)) r.control.holdKeepAlive(1 + random() % 2);
+        if (chance(100)) r.control.holdEnd(1 + random() % 2);
+        if (chance(80) && r.known() > 3) r.control.setFrom(r.known(), r.known() - random() % 3);
+        if (seed % 3 == 0 && chance(300)) { const int level = random() % 97; asked[level] = fakeMs; r.control.set(level); }
+        if (chance(300)) r.driver.requestVersions();
+        if (chance(500)) while (r.driver.inputUp()) {}
+      }
+      recent.push_back(r.amp.volume);
+      if (recent.size() > 3500) recent.pop_front();
+      const int before = r.amp.volume;
+      r.run(1);
+      if (r.amp.volume > before && !r.amp.ramp) wentUp++;
+    }
+  }
+  CHECK(jumps == 0); CHECK(commands > 3000); CHECK(wentUp > 100);
+}
+
 int inputs = 0, lastBalanced = -1;
 int logged = 0;
 
 void testReplies() {
   { Rig r; r.learn(); r.amp.port.feed("#4,13,999\r#4,13,\r#4,13,3x\r#4,13\r#4,16,\r"); r.run(5); CHECK(r.driver.state().volume == 30); }
   // Noise is no sign of life
-  { Rig r; for (const char* noise : { "#\r", "#zz\r", "#4\r", "#4,x\r", "#1,13,20\r", "#9,01,\r", "\xff\xfe\r" }) r.amp.port.feed(noise);
+  { Rig r; for (const char* noise : { "#\r", "#zz\r", "#4\r", "#4,x\r", "#1,13,20\r", "#9,01,\r", "\xff\xfe\r",
+                                                "#4,13,bad\r", "#4,99,\r", "#4,12,x\r", "#4,03,zz\r", "#3,02,\r", "#3,03,9,A\r", "#5,77,\r" }) r.amp.port.feed(noise);
     r.driver.loop(); CHECK(r.driver.state().lastRxMs == 0);
     r.amp.port.feed("#4,12,1\r"); r.driver.loop(); CHECK(r.driver.state().lastRxMs != 0); }
   // The age of a message is right at every moment, and stays old after the clock wraps
@@ -230,6 +328,8 @@ int main() {
   testLimit();
   testRawCommands();
   testQueue();
+  testConfirmedLevels();
+  testAnything();
   testReplies();
   return finish("volume and driver");
 }

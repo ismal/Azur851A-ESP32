@@ -138,8 +138,9 @@ String stateJson(uint32_t since) {
   jsonField(o, "power", s.power);
   jsonField(o, "mute", s.mute);
   int level;
-  jsonField(o, "volume", s.volume);
-  jsonField(o, "volFresh", volume.currentLevel(level) ? 1 : 0);  // safe to change from
+  const bool certain = volume.currentLevel(level);
+  jsonField(o, "volume", s.volume);                  // last reported by the amp
+  jsonField(o, "volTarget", certain ? level : -1);   // including changes on their way, -1 = not certain
   jsonField(o, "ramp", s.volumeRamp);
   jsonField(o, "balance", s.balance);
   jsonField(o, "bass", s.bass);
@@ -168,7 +169,7 @@ String stateJson(uint32_t since) {
   jsonField(o, "rxAge", s.lastRxMs ? (long)(now - s.lastRxMs) : -1L);
   jsonField(o, "noReply", s.noReply ? 1 : 0);
   jsonField(o, "volLimit", VOLUME_LIMIT);
-  jsonField(o, "storeError", storageFailed ? 1 : 0);
+  jsonField(o, "storeError", storageFailed || wifi.unsaved() ? 1 : 0);
   jsonField(o, "rssi", WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
   jsonField(o, "uptime", (long)(now / 1000));
   jsonField(o, "seq", (long)logSeq);
@@ -279,25 +280,32 @@ void handleCommand() {
   else if (c == "mute") queued = amp.setMute(v != 0);
   else if (c == "volume") {
     // "was" is the level the sender is changing from. If the volume has changed since,
-    // for example at the amp itself, the new level could be a big jump: refuse it.
+    // for example at the amp itself, the new level could be a jump, or louder instead
+    // of quieter: refuse it.
     if (server.hasArg("was")) {
       int was, level;
       if (!wholeNumber(server.arg("was"), 0, 96, was)) return badRequest("was must be 0 to 96");
-      if (!volume.currentLevel(level) || abs(level - was) > 3) {
+      if (!volume.currentLevel(level) || level != was) {
         server.send(409, "text/plain", "The volume has changed in the meantime, try again.");
         return;
       }
+      queued = volume.setFrom(was, v);
+    } else {
+      queued = volume.set(v);
     }
-    queued = volume.set(v);
   }
   else if (c == "volstep") {
     if (v == 0) return badRequest("volstep: v must be 1 or -1");
     queued = volume.step(v);
   }
-  else if (c == "volup") volume.holdStart(1);
-  else if (c == "voldown") volume.holdStart(-1);
-  else if (c == "volhold") volume.holdKeepAlive();
-  else if (c == "volstop") volume.holdEnd();
+  else if (c == "volup" || c == "voldown" || c == "volhold" || c == "volstop") {
+    // The id tells holds apart, so that one phone can't keep the hold of another going.
+    int id = 0;
+    if (server.hasArg("id") && !wholeNumber(server.arg("id"), 1, 2000000000, id)) return badRequest("id must be 1 to 2000000000");
+    if (c == "volhold") volume.holdKeepAlive(id);
+    else if (c == "volstop") volume.holdEnd(id);
+    else volume.holdStart(c == "volup" ? 1 : -1, id);
+  }
   else if (c == "balance") queued = amp.setBalance(v);
   else if (c == "balleft") queued = amp.balanceLeft();
   else if (c == "balright") queued = amp.balanceRight();

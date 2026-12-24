@@ -130,6 +130,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 <details class="card" id="wifiC"><summary>WiFi</summary>
   <div class="info" id="wInfo"></div>
   <div id="wMsg" role="status"></div>
+  <p class="warn" id="wLost" hidden>This network could not be saved, so the ESP32 will forget it at the next restart. Try connecting to it again.</p>
   <form id="uF">
     <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocomplete="current-password" required></label>
     <span class="hint">Needed to change these settings. It is the password you join <span class="apn"></span> with.</span>
@@ -220,6 +221,7 @@ function post(c,p={},first=false){
     if(!sending)pump();
   });
 }
+function dropQueued(c){for(let i=queue.length;i--;)if(queue[i].c===c)queue.splice(i,1)[0].done(false);}
 async function pump(){
   sending=true;
   while(queue.length){
@@ -227,6 +229,8 @@ async function pump(){
     try{
       const r=await req('/api/cmd',{method:'POST',body:form({c:m.c,...m.p})},2000);
       ok=r.ok;if(!ok)toast(r.text);
+      // The rest of a refused drag assumes that this change was made: cancel it too.
+      if(!ok&&m.c==='volume')dropQueued('volume');
     }catch(e){
       toast('No answer from the ESP32. That tap may not have worked.');
       queue.splice(0).forEach(x=>x.c==='volstop'?queue.push(x):x.done(false));
@@ -307,7 +311,7 @@ let dropDrag=()=>{};
   // (keyboard, screen reader) accepted in small steps only.
   s.addEventListener('input',()=>{
     if(!g&&!s.disabled&&Date.now()-ended>700){
-      const shown=S.volume>=0&&!busy('volS')?S.volume:cur;
+      const shown=S.volTarget>=0&&!busy('volS')?S.volTarget:cur;
       cur=shown;if(Math.abs(s.value-shown)<=10)change(+s.value);
     }
     s.value=cur;
@@ -316,8 +320,8 @@ let dropDrag=()=>{};
 
 // Volume buttons: tap = one step, hold = keep stepping. The ESP32 does the
 // stepping and stops when the keep-alives stop.
-function volButton(id,dir){
-  const b=$(id),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0;
+function volButton(button,dir){
+  const b=$(button),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0,id=0;
   b.oncontextmenu=e=>e.preventDefault();
   // Keyboard and screen reader: one step per press. A key that is held down repeats,
   // which would pile up steps that keep going after it is released.
@@ -330,8 +334,9 @@ function volButton(id,dir){
     if(finger!==null||e.button)return;  // a second finger must not start another timer
     e.preventDefault();finger=e.pointerId;b.setPointerCapture(finger);editing.volS=0;
     holdT=setTimeout(()=>{
-      holdT=0;post(start);
-      keep=setInterval(()=>post('volhold'),250);
+      // The number tells this hold from that of another phone, also after a stop got lost.
+      holdT=0;id=1+Math.floor(Math.random()*2e9);post(start,{id});
+      keep=setInterval(()=>post('volhold',{id}),250);
     },350);
   });
   const end=tap=>{
@@ -342,7 +347,7 @@ function volButton(id,dir){
       // A start that is still waiting must not go out after the button was released.
       const i=queue.findIndex(m=>m.c===start);
       if(i>=0)queue.splice(i,1)[0].done(false);
-      else post('volstop',{},true);
+      else post('volstop',{id},true);
     }
   };
   b.addEventListener('pointerup',e=>{if(e.pointerId===finger)end(true);});
@@ -375,7 +380,7 @@ $('ping').onclick=()=>post('versions');
 $('logC').ontoggle=()=>{$('log').scrollTop=$('log').scrollHeight;};
 
 // WiFi setup
-let W={},wPrevTrial='',wKey='',scanning=false;  // wKey: the password, once it was accepted
+let W={},wPrevTrial='',wKey='',scanning=false,picked={};  // wKey: the password, once it was accepted
 const wReq=(path,body)=>req(path,{method:body?'POST':'GET',headers:{'X-Azur851A':'1'},body:body&&form({key:wKey,...body})});
 function wMsg(text,cls=''){const m=$('wMsg');if(m.textContent!==text)m.textContent=text;m.className=cls;}
 function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;}
@@ -401,10 +406,10 @@ function wRender(j){
   rows.forEach(([k,v])=>{const a=document.createElement('span');a.textContent=k;const b=document.createElement('span');b.textContent=v;info.append(a,b);});
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
   $('wGo').disabled=j.trial==='running';$('wScan').disabled=scanning||j.trial==='running';
-  $('wWarn').hidden=!j.apDefault;
+  $('wWarn').hidden=!j.apDefault;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment.');
-    else if(j.trial==='ok'&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute. ':'')+j.trialError,j.trialError?'bad':'good');
+    else if(j.trial==='ok'&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute.':''),'good');
     else if(j.trial==='failed'&&!(first&&j.connected))wMsg(j.trialSsid+': '+j.trialError,'bad');
     if(j.trial==='ok')$('wPass').value='';
     wPrevTrial=j.trial;
@@ -433,14 +438,17 @@ $('wScan').onclick=async()=>{
     a.textContent=n.s;s.className='hint';s.textContent=(n.r>-60?'Strong':n.r>-75?'Good':'Weak')+(n.e?'':', open');
     e.append(a,s);e.onclick=()=>{
       list.querySelectorAll('button').forEach(x=>x.classList.toggle('active',x===e));
-      $('wSsid').value=n.s;$('wPass').value='';if(n.e)$('wPass').focus();
+      $('wSsid').value=n.s;$('wPass').value='';
+      picked={name:n.s,shown:$('wSsid').value};  // a text field drops line breaks, which a name may contain
+      if(n.e)$('wPass').focus();
     };
     list.append(e);
   });
 };
 $('wF').onsubmit=async e=>{
   e.preventDefault();wPrevTrial='';
-  if(await wPost('/api/wifi/connect',{ssid:$('wSsid').value,pass:$('wPass').value}))wPoll();
+  const typed=$('wSsid').value,ssid=typed===picked.shown?picked.name:typed;
+  if(await wPost('/api/wifi/connect',{ssid,pass:$('wPass').value}))wPoll();
 };
 $('apF').onsubmit=async e=>{
   e.preventDefault();
@@ -484,11 +492,13 @@ function render(j){
   p.textContent=j.power===1?'\u23FB On':j.power===0?'\u23FB Standby':'\u23FB Power';
 
   $('volS').max=j.volLimit;
-  volUsable(!!j.volFresh);
-  if(!busy('volS')||!j.volFresh){
-    $('vol').textContent=fmtVol(j.volume);
+  // volTarget is the level that changes start from, volume the last one the amp reported.
+  const certain=j.volTarget>=0,level=certain?j.volTarget:j.volume;
+  volUsable(certain);
+  if(!busy('volS')||!certain){
+    $('vol').textContent=fmtVol(level);
     $('vol').classList.toggle('up',j.ramp>0);$('vol').classList.toggle('down',j.ramp<0);
-    $('volS').value=Math.max(j.volume,0);
+    $('volS').value=Math.max(level,0);
   }
   press($('mute'),j.mute===1);
 

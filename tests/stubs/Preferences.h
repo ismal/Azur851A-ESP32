@@ -37,6 +37,8 @@ public:
     return v->size();
   }
   size_t putBytes(const char* k, const void* in, size_t n) { return put(k, std::string((const char*)in, n)); }
+  bool isKey(const char* k) { return get(k); }
+  bool remove(const char* k) { return !flash.broken && flash.data.erase(ns_ + k); }
   bool clear() {
     if (flash.broken) return false;
     for (auto it = flash.data.begin(); it != flash.data.end();)

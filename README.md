@@ -111,8 +111,8 @@ because anyone on your network could replace the firmware.
   above the limit. It is set to 60 of 96; use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the
   amp or with the IR remote can go above the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
 - **Old volume levels are not trusted:** when the amp stops answering, for example because the cable is out, the ESP32 forgets the
-  volume. The slider only works when the current level is certain, and a change that starts from an outdated level is refused.
-  A cable that is out for only a few seconds can go unnoticed.
+  volume. Every step starts from a level the amp has just reported; if the last report is more than 2 seconds old, the ESP32 asks
+  first. The slider only works when the current level is certain, and a change that starts from an outdated level is refused.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
   a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
@@ -133,9 +133,9 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 |---|---|---|
 | `power` | `v=0/1` | Standby / on |
 | `mute` | `v=0/1` | Mute off / on |
-| `volume` | `v=0..96`, optional `was` | Go to volume (capped at `VOLUME_LIMIT`). With `was`, the level you are changing from, it is refused (409) if the volume is no longer about that |
+| `volume` | `v=0..96`, optional `was` | Go to volume (capped at `VOLUME_LIMIT`). With `was`, the level you are changing from, it is refused (409) if the volume is no longer that |
 | `volstep` | `v=+1/-1` | Step volume |
-| `volup` / `voldown` / `volhold` / `volstop` | | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up) |
+| `volup` / `voldown` / `volhold` / `volstop` | optional `id` | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up). Use a new number as `id` for every hold, so that two phones can't keep each other's hold going |
 | `input` | `v=1..7`, optional `b=1` balanced / `b=0` unbalanced (inputs 1 and 2) | Select input; without `b` the socket used last |
 | `inputup` / `inputdown` | | Next / previous input |
 | `tape` | `v=0/1` | Tape monitor |
@@ -183,8 +183,8 @@ Based on Cambridge Audio's
 
 ## Tests
 
-The tests run on a PC with simulated hardware: an amp, a WiFi radio and flash memory. They need Python and a C++ compiler (g++, clang++
-or the Visual Studio Build Tools):
+The tests run on a PC with simulated hardware: an amp, a WiFi radio and flash memory. They also test the script
+of the web page. They need Python, Node.js and a C++ compiler (g++, clang++ or the Visual Studio Build Tools):
 
     python tests/run_tests.py
 
