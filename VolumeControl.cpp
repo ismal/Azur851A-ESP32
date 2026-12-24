@@ -1,38 +1,69 @@
 #include "VolumeControl.h"
 
 // The level to step from: what was just requested, or what the amp last reported.
+// If the amp reports something else while a request is on its way (someone turned
+// the knob), use the lower of the two, so that a step can't make it louder.
 bool VolumeControl::currentLevel(int& level) const {
   const Azur851A::State& s = amp_.state();
-  if (pending_) level = target_;
+  if (pending_) level = other_ >= 0 && other_ < target_ ? other_ : target_;
   else if (s.volumeFresh && s.volumeRamp == 0) level = s.volume;
   else return false;
   return true;
 }
 
-void VolumeControl::apply(int level) {
-  target_ = constrain(level, 0, limit_);
-  pending_ = true;
-  sentMs_ = millis();
-  sentReports_ = amp_.state().volumeReports;
-  amp_.setVolume(target_);
+bool VolumeControl::apply(int level) {
+  level = constrain(level, 0, limit_);
+  if (!amp_.setVolume(level)) return false;  // queue full
+  const uint32_t now = millis();
+  if (!pending_) {
+    pending_ = true;
+    waitMs_ = now;
+    sentCount_ = 0;
+  }
+  target_ = level;
+  other_ = -1;
+  if (sentCount_ == MAX_SENT) {
+    memmove(sent_, sent_ + 1, MAX_SENT - 1);
+    sentCount_--;
+  }
+  sent_[sentCount_++] = level;
+  return true;
 }
 
-void VolumeControl::set(int level) {
+// Sorts out the levels the amp reports while a request is on its way: replies to
+// what was sent, which come in the same order, or a change made elsewhere.
+void VolumeControl::handleReport(int level) {
+  if (!pending_) return;
+  for (uint8_t i = 0; i < sentCount_; i++) {
+    if (sent_[i] != level) continue;
+    sentCount_ -= i + 1;
+    memmove(sent_, sent_ + i + 1, sentCount_);
+    other_ = -1;
+    waitMs_ = millis();
+    if (sentCount_ == 0) pending_ = false;  // the last request is confirmed
+    return;
+  }
+  other_ = level;
+}
+
+bool VolumeControl::set(int level) {
   holdDirection_ = 0;
   learnPhase_ = 0;
   queuedSteps_ = 0;
-  apply(level);
+  return apply(level);
 }
 
-void VolumeControl::step(int direction) {
+bool VolumeControl::step(int direction) {
   direction = constrain(direction, -1, 1);
+  if (direction == 0) return true;
   int level;
   if (learnPhase_) queuedSteps_ = constrain(queuedSteps_ + direction, -3, 3);
-  else if (currentLevel(level)) apply(level + direction);
+  else if (currentLevel(level)) return apply(level + direction);
   else {
     learn();
     queuedSteps_ = direction;
   }
+  return true;
 }
 
 void VolumeControl::holdStart(int direction) {
@@ -95,38 +126,43 @@ void VolumeControl::holdLoop(uint32_t now) {
   if (pending_ && abs(target_ - amp_.state().volume) >= MAX_AHEAD) return;  // let the amp catch up
   const int next = constrain(level + holdDirection_, 0, limit_);
   if (next == level) return;
+  if (!apply(next)) return;
   stepMs_ = now;
   holdSteps_++;
-  apply(next);
 }
 
 void VolumeControl::loop() {
   Azur851A::State& s = amp_.state();
   const uint32_t now = millis();
 
-  if (pending_) {
-    if (s.volumeFresh && s.volume == target_ && s.volumeReports != sentReports_) {
-      pending_ = false;
-    } else if (now - sentMs_ > REPLY_MS) {
-      pending_ = false;
-      if (s.volumeReports == sentReports_ && s.volume != target_) {
-        // No reply at all: the level we remember may be wrong, so don't build on it.
-        s.volume = Azur851A::UNKNOWN;
-        s.volumeFresh = false;
-        holdDirection_ = 0;
-      }
+  if (s.volumeReports - seenReports_ > 16) seenReports_ = s.volumeReports - 16;
+  while (seenReports_ != s.volumeReports) {
+    seenReports_++;
+    handleReport(s.recentLevels[seenReports_ % 16]);
+  }
+
+  if (pending_ && now - waitMs_ > REPLY_MS) {
+    pending_ = false;
+    // Not confirmed. The amp may not answer a request for the level it is at, and a
+    // report below the request is safe to continue from. Otherwise the level we
+    // remember may be louder than the real one, so don't build on it.
+    if (s.volume != target_ && !(other_ >= 0 && other_ <= target_)) {
+      s.volume = Azur851A::UNKNOWN;
+      s.volumeFresh = false;
+      holdDirection_ = 0;
     }
   }
 
   learnLoop(now);
   holdLoop(now);
 
-  // Turned above the limit from the front panel or IR remote: pull it back down.
+  // Turned above the limit from the front panel or IR remote: pull it back down, or
+  // to the lower level that was requested in the meantime.
   if (s.volumeFresh && s.volume > limit_ && now - limitMs_ > 1000) {
     limitMs_ = now;
     holdDirection_ = 0;
     amp_.volumeStop();  // it may still be rising
-    apply(limit_);
+    apply(pending_ ? target_ : limit_);
   }
 }
 
@@ -152,8 +188,8 @@ const char* VolumeControl::sendRaw(String line) {
       const size_t n = strlen(d);
       if (n < 1 || n > 2 || !isdigit((unsigned char)d[0]) || (n == 2 && !isdigit((unsigned char)d[1])))
         return "Volume must be 00 to 96.";
-      set(atoi(d));
-      return nullptr;
+      if (atoi(d) > 96) return "Volume must be 00 to 96.";
+      return set(atoi(d)) ? nullptr : "Too many commands waiting, try again.";
     }
   }
   return amp_.sendRaw(line) ? nullptr : "Too many commands waiting, try again.";

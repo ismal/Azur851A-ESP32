@@ -1,5 +1,9 @@
 #include "Azur851A.h"
 
+// 0 means "never" for a time, so a real time of 0 becomes one millisecond earlier.
+// Not later: a time in the future would look 49 days old.
+static uint32_t notZero(uint32_t ms) { return ms ? ms : 0xFFFFFFFF; }
+
 void Azur851A::begin(HardwareSerial& port, int rxPin, int txPin) {
   port_ = &port;
   port_->setRxBufferSize(1024);  // keep replies that arrive while the network is busy
@@ -31,7 +35,7 @@ void Azur851A::loop() {
     String& line = txQueue_[txHead_];
     port_->print(line);
     port_->print('\r');
-    if (logHandler_) logHandler_(true, line.c_str());
+    if (logHandler_ && !(heartbeat_ && line == "#2,02,")) logHandler_(true, line.c_str());
     txHead_ = (txHead_ + 1) % TX_QUEUE_LEN;
     txCount_--;
     lastTxMs_ = millis();
@@ -43,48 +47,73 @@ void Azur851A::loop() {
   checkLink();
 }
 
-// A command that changes nothing may not be answered, so silence alone proves
-// nothing. Ask for the protocol version before deciding that the amp is gone.
+// Notices when the amp stops answering. A command that changes nothing may not be
+// answered, so silence alone proves nothing: ask for the protocol version, twice,
+// before deciding that the amp is gone. The same question is asked every few
+// seconds when it is quiet, because a level remembered from before the cable was
+// unplugged can be far too loud.
 void Azur851A::checkLink() {
   const uint32_t now = millis();
-  if (link_ == LINK_WAITING && now - linkMs_ > REPLY_MS) {
-    send(2, 2);
-    link_ = LINK_PINGED;
+  if (link_ == LINK_IDLE) {
+    if (txCount_ == 0 && now - linkMs_ > HEARTBEAT_MS && (!state_.lastRxMs || now - state_.lastRxMs > HEARTBEAT_MS)) {
+      heartbeat_ = true;
+      pings_ = 1;
+      send(2, 2);
+      link_ = LINK_PINGED;
+      linkMs_ = now;
+    }
+  } else if (now - linkMs_ > REPLY_MS) {
     linkMs_ = now;
-  } else if (link_ == LINK_PINGED && now - linkMs_ > REPLY_MS) {
-    state_.noReply = true;
-    link_ = LINK_IDLE;
+    if (link_ == LINK_WAITING) pings_ = 0;
+    if (pings_ < 2) {
+      pings_++;
+      send(2, 2);
+      link_ = LINK_PINGED;
+    } else {
+      link_ = LINK_IDLE;
+      state_.noReply = true;
+      state_.volume = UNKNOWN;
+      state_.volumeFresh = false;
+      state_.volumeRamp = 0;
+    }
   }
 
   // Stop counting after a day: millis() wraps after 49 days, which would make an
   // old message or error look new again.
   const uint32_t DAY_MS = 24UL * 60 * 60 * 1000;
-  if (state_.lastRxMs && now - state_.lastRxMs > DAY_MS) state_.lastRxMs = (now - DAY_MS) | 1;
+  if (state_.lastRxMs && now - state_.lastRxMs > DAY_MS) state_.lastRxMs = notZero(now - DAY_MS);
   if (state_.lastError && now - state_.lastErrorMs > DAY_MS) state_.lastErrorMs = now - DAY_MS;
+}
+
+void Azur851A::heardFromAmp() {
+  state_.lastRxMs = notZero(millis());
+  link_ = LINK_IDLE;
+  heartbeat_ = false;
+  if (state_.noReply) {
+    state_.noReply = false;
+    volumeStop();  // harmless, and the amp may answer it with its volume
+  }
 }
 
 // ---------------------------------------------------------------- sending
 
-void Azur851A::send(uint8_t group, uint8_t number, const char* data, bool coalesce) {
+bool Azur851A::send(uint8_t group, uint8_t number, const char* data, bool coalesce) {
   char line[24];
   snprintf(line, sizeof(line), "#%u,%02u,%s", group, number, data ? data : "");
 
-  // For absolute "set" commands only the latest value matters, so replace a
-  // still-queued frame of the same command instead of queueing another one.
-  if (coalesce) {
+  // For absolute "set" commands only the latest value matters, so replace the same
+  // command if it is still waiting. Only the last one in the queue: replacing an
+  // earlier one would move the new value ahead of the commands in between.
+  if (coalesce && txCount_ > 0) {
     char prefix[12];
     snprintf(prefix, sizeof(prefix), "#%u,%02u,", group, number);
-    for (int i = txCount_ - 1; i >= 0; i--) {
-      String& queued = txQueue_[(txHead_ + i) % TX_QUEUE_LEN];
-      if (queued.startsWith(prefix)) {
-        queued = line;
-        return;
-      }
-      // Never move a volume level ahead of a queued Volume Down / Stop.
-      if (number == 13 && (queued.startsWith("#1,15,") || queued.startsWith("#1,16,"))) break;
+    String& last = txQueue_[(txHead_ + txCount_ - 1) % TX_QUEUE_LEN];
+    if (last.startsWith(prefix)) {
+      last = line;
+      return true;
     }
   }
-  enqueue(line);
+  return enqueue(line);
 }
 
 // Refuses new frames when full, so that nothing already queued is lost. The last
@@ -102,28 +131,28 @@ static void twoDigits(char* out, int value, int lo, int hi) {
   snprintf(out, 4, "%02d", constrain(value, lo, hi));
 }
 
-void Azur851A::selectInput(int input, bool balanced) {
-  if (input < 1 || input > 7) return;
-  send(1, input, (balanced && input <= 2) ? "1" : "");
+bool Azur851A::selectInput(int input, bool balanced) {
+  if (input < 1 || input > 7) return false;
+  return send(1, input, (balanced && input <= 2) ? "1" : "");
 }
 
-void Azur851A::inputUp()               { send(1, 9); }
-void Azur851A::inputDown()             { send(1, 10); }
-void Azur851A::setTapeMonitor(bool on) { send(1, 8, on ? "1" : "0"); }
-void Azur851A::setPower(bool on)       { send(1, 11, on ? "1" : "0"); }
+bool Azur851A::inputUp()               { return send(1, 9); }
+bool Azur851A::inputDown()             { return send(1, 10); }
+bool Azur851A::setTapeMonitor(bool on) { return send(1, 8, on ? "1" : "0"); }
+bool Azur851A::setPower(bool on)       { return send(1, 11, on ? "1" : "0"); }
 
 // The V1.0 document is contradictory here ("0 - Mute On; 1 - Mute Off"), but its
 // own example and the Group 4 reply table both use 1 = mute on.
-void Azur851A::setMute(bool on)        { send(1, 12, on ? "1" : "0"); }
+bool Azur851A::setMute(bool on)        { return send(1, 12, on ? "1" : "0"); }
 
-void Azur851A::setVolume(int level) {
+bool Azur851A::setVolume(int level) {
   char d[4];
   twoDigits(d, level, 0, 96);
-  send(1, 13, d, true);
+  return send(1, 13, d, true);
 }
 
-void Azur851A::volumeDown()            { send(1, 15); }
-void Azur851A::volumeStop()            { send(1, 16); }
+bool Azur851A::volumeDown()            { return send(1, 15); }
+bool Azur851A::volumeStop()            { return send(1, 16); }
 
 void Azur851A::stopNow() {
   if (!port_) return;
@@ -134,54 +163,59 @@ void Azur851A::stopNow() {
   if (logHandler_) logHandler_(true, "#1,16,");
 }
 
-void Azur851A::setBalance(int level) {
+bool Azur851A::setBalance(int level) {
   char d[4];
   twoDigits(d, level, 0, 16);
-  send(1, 17, d, true);
+  return send(1, 17, d, true);
 }
 
-void Azur851A::balanceRight()          { send(1, 18); }
-void Azur851A::balanceLeft()           { send(1, 19); }
+bool Azur851A::balanceRight()          { return send(1, 18); }
+bool Azur851A::balanceLeft()           { return send(1, 19); }
 
-void Azur851A::setLcdBrightness(int level) {
+bool Azur851A::setLcdBrightness(int level) {
   char d[2] = { (char)('0' + constrain(level, 0, 2)), '\0' };
-  send(1, 20, d, true);
+  return send(1, 20, d, true);
 }
 
-void Azur851A::setSpeakers(int selection) {
+bool Azur851A::setSpeakers(int selection) {
   char d[2] = { (char)('0' + constrain(selection, 0, 2)), '\0' };
-  send(1, 21, d, true);
+  return send(1, 21, d, true);
 }
 
-void Azur851A::setBass(int level) {
+bool Azur851A::setBass(int level) {
   char d[4];
   twoDigits(d, level, 0, 30);
-  send(1, 24, d, true);
+  return send(1, 24, d, true);
 }
 
-void Azur851A::setTreble(int level) {
+bool Azur851A::setTreble(int level) {
   char d[4];
   twoDigits(d, level, 0, 30);
-  send(1, 25, d, true);
+  return send(1, 25, d, true);
 }
 
-void Azur851A::setDirect(bool on)      { send(1, 26, on ? "1" : "0"); }
+bool Azur851A::setDirect(bool on)      { return send(1, 26, on ? "1" : "0"); }
 
-void Azur851A::requestVersions() {
-  send(2, 1);
-  send(2, 2);
+bool Azur851A::requestVersions() {
+  heartbeat_ = false;  // asked for, so show the reply in the log
+  return send(2, 1) && send(2, 2);
 }
 
-bool Azur851A::setInputName(int input, const String& name) {
-  // Command data is limited to 10 characters: "<n>," + up to 8 name chars.
-  if (input < 1 || input > 8 || name.length() == 0 || name.length() > 8) return false;
+// Command data is limited to 10 characters: "<n>," + up to 8 name characters.
+bool Azur851A::validInputName(const String& name) {
+  if (name.length() == 0 || name.length() > 8) return false;
   for (size_t i = 0; i < name.length(); i++) {
     char c = name[i];
     if (c < 0x20 || c > 0x7E || c == ',' || c == '#') return false;
   }
+  return true;
+}
+
+bool Azur851A::setInputName(int input, const String& name) {
+  if (input < 1 || input > 8 || !validInputName(name)) return false;
   char data[20];
   snprintf(data, sizeof(data), "%d,%s", input, name.c_str());
-  send(2, 3, data);
+  if (!send(2, 3, data)) return false;
   state_.inputNames[input - 1] = name;
   return true;
 }
@@ -193,10 +227,7 @@ bool Azur851A::sendRaw(const String& line) {
 // -------------------------------------------------------------- receiving
 
 void Azur851A::handleLine(const char* line) {
-  state_.lastRxMs = millis() | 1;  // never 0
-  state_.noReply = false;
-  link_ = LINK_IDLE;
-  if (logHandler_) logHandler_(false, line);
+  if (logHandler_ && !(heartbeat_ && strncmp(line, "#3,02,", 6) == 0)) logHandler_(false, line);
 
   const char* p = line + 1;  // skip '#'
   char* end;
@@ -204,7 +235,9 @@ void Azur851A::handleLine(const char* line) {
   if (end == p || *end != ',') return;
   p = end + 1;
   long number = strtol(p, &end, 10);
-  if (end == p) return;
+  if (end == p || (*end != ',' && *end != '\0')) return;
+  if (group < 3 || group > 5) return;  // not something the amp says, so not a sign of life
+  heardFromAmp();
   const char* data = (*end == ',') ? end + 1 : "";
 
   switch (group) {
@@ -243,6 +276,7 @@ void Azur851A::handleVolume(const char* data) {
   state_.volume = level;
   state_.volumeFresh = true;
   state_.volumeReports++;
+  state_.recentLevels[state_.volumeReports % 16] = level;
 }
 
 // Stores a reported value, ignoring anything empty, garbled or out of range.
@@ -253,10 +287,10 @@ static void store(int8_t& field, const char* data, int lo, int hi) {
 }
 
 void Azur851A::handleUpdate(int number, const char* data) {
-
   if (number >= 1 && number <= 7) {
     state_.input = number;
     state_.inputBalanced = (number <= 2 && data[0] == '1') ? 1 : 0;
+    if (inputHandler_) inputHandler_(number, state_.inputBalanced == 1);
     return;
   }
 

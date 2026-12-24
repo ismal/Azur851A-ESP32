@@ -12,8 +12,12 @@ class VolumeControl {
 public:
   VolumeControl(Azur851A& amp, int limit) : amp_(amp), limit_(limit) {}
 
-  void set(int level);            // clamped to 0..limit
-  void step(int direction);       // one step, +1 or -1
+  // Both return false when refused because too many commands are waiting.
+  bool set(int level);            // clamped to 0..limit
+  bool step(int direction);       // one step, +1 or -1
+
+  // The level a step would start from. False = unknown, or changing right now.
+  bool currentLevel(int& level) const;
 
   void holdStart(int direction);  // keeps stepping while holdKeepAlive() is called
   void holdKeepAlive();
@@ -26,8 +30,8 @@ public:
   void loop();
 
 private:
-  bool currentLevel(int& level) const;
-  void apply(int level);
+  bool apply(int level);
+  void handleReport(int level);
   void learn();
   void learnLoop(uint32_t now);
   void holdLoop(uint32_t now);
@@ -43,8 +47,12 @@ private:
 
   int target_ = 0;                // last level sent
   bool pending_ = false;          // ... and not confirmed yet
-  uint32_t sentMs_ = 0;
-  uint32_t sentReports_ = 0;
+  uint32_t waitMs_ = 0;           // waiting for a reply since
+  static const uint8_t MAX_SENT = 8;
+  int8_t sent_[MAX_SENT];         // levels sent and not confirmed yet, oldest first
+  uint8_t sentCount_ = 0;
+  int other_ = -1;                // reported in the meantime, but not sent by us
+  uint32_t seenReports_ = 0;
 
   int holdDirection_ = 0;
   int holdSteps_ = 0;

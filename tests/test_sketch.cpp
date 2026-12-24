@@ -1,0 +1,131 @@
+// Tests the web requests, by running the whole sketch with simulated hardware.
+#include "testing.h"
+#include "sketch.inc"
+
+std::vector<std::string> sent;  // what the amp received
+bool ampAnswers = true;
+int ampVolume = 30;
+
+void ampReceives(const std::string& f) {
+  if (f != "#2,02,") sent.push_back(f);
+  if (!ampAnswers) return;
+  if (f.rfind("#1,13,", 0) == 0) { ampVolume = atoi(f.c_str() + 6); Serial1.feed("#4,13," + f.substr(6) + "\r"); }
+  else if (f == "#1,16,") Serial1.feed("#4,16," + std::to_string(ampVolume) + "\r");
+  else if (f == "#1,01,1" || f == "#1,01," || f == "#1,02,1" || f == "#1,02,") Serial1.feed("#4," + f.substr(3) + "\r");
+  else if (f == "#2,02,") Serial1.feed("#3,02,1.0\r");
+}
+void run(int ms) { for (int i = 0; i < ms; i++) { fakeMs++; WiFi.tick(); loop(); } }
+
+int request(const char* route, Fields args, Fields headers = {}, const char* host = "azur851a.local") {
+  server.args = args; server.headers = headers; server.host = host; server.code = 0; server.text = "";
+  server.routes.at(route)();
+  return server.code;
+}
+int command(Fields args, const char* host = "azur851a.local", const char* origin = "") {
+  return request("POST /api/cmd", args, { { "Origin", origin } }, host);
+}
+int admin(const char* route, Fields args) { return request(route, args, { { "X-Azur851A", "1" } }); }
+std::string firstSent(Fields args) { sent.clear(); command(args); run(60); return sent.empty() ? "" : sent[0]; }
+bool state(const char* text) { request("GET /api/state", {}); return server.text.find(text) != std::string::npos; }
+
+void testWhoMayAsk() {
+  Fields mute = { { "c", "mute" }, { "v", "1" } };
+  for (const char* host : { "azur851a.local", "AZUR851A", "azur851a.local:80", "192.168.1.50", "azur851a.lan", "" }) CHECK(command(mute, host) == 200);
+  CHECK(command(mute, "192.168.4.1", "http://192.168.4.1") == 200);
+  CHECK(command(mute, "azur851a.local", "http://azur851a.local") == 200);
+  run(3000); sent.clear();
+  CHECK(command(mute, "azur851a.local", "http://evil.example") == 403);
+  CHECK(command(mute, "azur851a.local", "null") == 403);
+  CHECK(command(mute, "192.168.1.50", "http://192.168.1.5") == 403);
+  for (const char* host : { "evil.example", "azur851a.evil.com", "1.2.3.4.evil.com" }) CHECK(command(mute, host) == 403);
+  CHECK(request("GET /api/state", {}, {}, "evil.example") == 403); CHECK(request("GET /", {}, {}, "evil.example") == 403);
+  run(200); CHECK(sent.empty());
+}
+
+void testValues() {
+  sent.clear();
+  for (const char* c : { "power", "mute", "volume", "volstep", "balance", "bass", "treble", "input", "tape", "lcd", "speakers", "direct" }) {
+    CHECK(command({ { "c", c } }) == 400);
+    for (const char* v : { "", "x", "1x", "99", "-9", "1.5" }) CHECK(command({ { "c", c }, { "v", v } }) == 400);
+  }
+  CHECK(command({ { "c", "volstep" }, { "v", "0" } }) == 400);
+  CHECK(command({ { "c", "input" }, { "v", "1" }, { "b", "yes" } }) == 400); CHECK(command({ { "c", "input" }, { "v", "1" }, { "b", "2" } }) == 400);
+  for (const char* i : { "", "0", "9", "3x" }) CHECK(command({ { "c", "name" }, { "i", i }, { "n", "DAB" } }) == 400);
+  for (const char* n : { "", "  ", "a,b", "#1", "ninechars" }) CHECK(command({ { "c", "name" }, { "i", "3" }, { "n", n } }) == 400);
+  CHECK(command({ { "c", "raw" }, { "s", "#1,14," } }) == 400); CHECK(command({ { "c", "nope" } }) == 400); CHECK(command({}) == 400);
+  run(200); CHECK(sent.empty());
+  CHECK(command({ { "c", "name" }, { "i", "3" }, { "n", " DAB " } }) == 200); CHECK(state("\"DAB\"")); CHECK(flash.data["azur851a/in3"] == "DAB");
+  run(500);
+}
+
+void testVolume() {
+  CHECK(command({ { "c", "volume" }, { "v", "30" } }) == 200); run(300); CHECK(state("\"volFresh\":1"));
+  // A change that starts from an old level is refused
+  CHECK(command({ { "c", "volume" }, { "v", "31" }, { "was", "30" } }) == 200); run(300);
+  Serial1.feed("#4,13,10\r"); ampVolume = 10; run(5);
+  CHECK(command({ { "c", "volume" }, { "v", "32" }, { "was", "31" } }) == 409); CHECK(command({ { "c", "volume" }, { "v", "32" }, { "was", "x" } }) == 400);
+  run(300); CHECK(ampVolume == 10);
+  CHECK(command({ { "c", "volume" }, { "v", "11" }, { "was", "10" } }) == 200); run(300); CHECK(ampVolume == 11);
+  CHECK(command({ { "c", "volume" }, { "v", "96" } }) == 200); run(300); CHECK(ampVolume == VOLUME_LIMIT);
+  // The amp stops answering
+  ampAnswers = false; run(12000); CHECK(state("\"noReply\":1") && state("\"volFresh\":0") && state("\"volume\":-1"));
+  CHECK(command({ { "c", "volume" }, { "v", "59" }, { "was", "60" } }) == 409);
+  ampAnswers = true; run(12000); CHECK(state("\"noReply\":0") && state("\"volFresh\":1"));
+}
+
+void testTooManyCommands() {
+  int accepted = 0;
+  for (int i = 0; i < 40; i++) accepted += command({ { "c", "inputup" } }) == 200;
+  CHECK(accepted == 15); CHECK(command({ { "c", "volume" }, { "v", "20" } }) == 503);
+  CHECK(command({ { "c", "name" }, { "i", "4" }, { "n", "Tuner" } }) == 503); CHECK(!flash.data.count("azur851a/in4"));
+  sent.clear(); run(2000); CHECK(sent.size() == 15);
+}
+
+void testBalancedInputs() {
+  CHECK(firstSent({ { "c", "input" }, { "v", "1" } }) == "#1,01,"); CHECK(firstSent({ { "c", "input" }, { "v", "1" }, { "b", "1" } }) == "#1,01,1");
+  CHECK(flash.data["azur851a/bal1"] == "1"); int writes = flash.writes;
+  Serial1.feed("#4,03,\r"); run(5); CHECK(firstSent({ { "c", "input" }, { "v", "1" } }) == "#1,01,1"); CHECK(flash.writes == writes);
+  CHECK(firstSent({ { "c", "input" }, { "v", "2" } }) == "#1,02,");
+  Serial1.feed("#4,02,1\r#4,05,\r"); run(5); CHECK(firstSent({ { "c", "input" }, { "v", "2" } }) == "#1,02,1");
+  CHECK(firstSent({ { "c", "input" }, { "v", "1" }, { "b", "0" } }) == "#1,01,"); CHECK(flash.data["azur851a/bal1"] == "0");
+  CHECK(state("\"storeError\":0")); flash.broken = true; Serial1.feed("#4,01,1\r"); run(5); flash.broken = false; CHECK(state("\"storeError\":1"));
+}
+
+void testSettingsPassword() {
+  const char* routes[] = { "POST /api/wifi/unlock", "POST /api/wifi/scan", "POST /api/wifi/connect", "POST /api/wifi/ap", "POST /api/factory-reset" };
+  Fields fields = { { "ssid", "Evil" }, { "pass", "evilevil" }, { "start", "1" } };
+  Fields wrong = fields; wrong["key"] = "not-the-password";
+  Fields right = fields; right["key"] = DEFAULT_AP_PASSWORD;
+  for (const char* route : routes) { CHECK(admin(route, fields) == 401); CHECK(request(route, right) == 403); }  // no password / no header
+  CHECK(ESP.restarts == 0 && flash.data.count("azur851a/in3")); CHECK(!flash.data.count("net/appass")); CHECK(WiFi.scan != WIFI_SCAN_RUNNING);
+  CHECK(admin("POST /api/wifi/unlock", right) == 200);
+  // Guessing: after five wrong ones even the right one has to wait
+  for (int i = 0; i < 5; i++) CHECK(admin(routes[i], wrong) == 401);
+  CHECK(admin("POST /api/wifi/unlock", right) == 429); run(61000); CHECK(admin("POST /api/wifi/unlock", right) == 200);
+  CHECK(request("GET /api/wifi", {}) == 200); CHECK(server.text.find(DEFAULT_AP_PASSWORD) == std::string::npos);
+  // A new password takes over at once
+  CHECK(admin("POST /api/wifi/ap", { { "key", DEFAULT_AP_PASSWORD }, { "pass", "my own password" } }) == 200);
+  CHECK(admin("POST /api/wifi/unlock", right) == 401); CHECK(admin("POST /api/wifi/unlock", { { "key", "my own password" } }) == 200);
+}
+
+void testFactoryReset() {
+  Fields key = { { "key", "my own password" } };
+  flash.broken = true; CHECK(admin("POST /api/factory-reset", key) == 500); CHECK(ESP.restarts == 0); flash.broken = false;
+  CHECK(admin("POST /api/factory-reset", key) == 200); CHECK(ESP.restarts == 1); CHECK(flash.data.empty());
+  // The BOOT button works without any password, after 10 seconds
+  flash.data["net/appass"] = "forgotten"; buttonLevel = LOW; run(9000); CHECK(ESP.restarts == 1); run(1500); buttonLevel = HIGH;
+  CHECK(ESP.restarts >= 2 && flash.data.empty());
+}
+
+int main() {
+  Serial1.sink = ampReceives;
+  setup(); run(500);
+  testWhoMayAsk();
+  testValues();
+  testVolume();
+  testTooManyCommands();
+  testBalancedInputs();
+  testSettingsPassword();
+  testFactoryReset();
+  return finish("web requests");
+}

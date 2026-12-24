@@ -84,10 +84,12 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 #wifiC form label.check{display:flex;align-items:center;gap:8px}
 #wifiC p{margin:10px 0}
 #wList{display:grid;gap:6px;margin-top:10px}
-#wList button{display:flex;justify-content:space-between;gap:10px;text-align:left}
+#wList button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
 #wList span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wMsg{margin-top:10px}
-#wMsg:empty{display:none}
+#wMsg:empty,[hidden]{display:none!important}
+.warn{color:var(--warn);font-size:.9rem}
+#uF{margin-top:10px}
 #wMsg.bad{color:var(--warn)}
 #wMsg.good{color:var(--on)}
 </style>
@@ -128,6 +130,14 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 <details class="card" id="wifiC"><summary>WiFi</summary>
   <div class="info" id="wInfo"></div>
   <div id="wMsg" role="status"></div>
+  <form id="uF">
+    <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocomplete="current-password" required></label>
+    <span class="hint">Needed to change these settings. It is the password you join <span class="apn"></span> with.</span>
+    <label class="check"><input type="checkbox" data-show="uKey">Show password</label>
+    <button>Unlock settings</button>
+  </form>
+  <div id="wAll" hidden>
+  <p class="warn" id="wWarn">The <span class="apn"></span> password is still the default one, which anyone can look up. Change it below to protect these settings.</p>
   <details id="wSet"><summary>Choose WiFi network</summary>
     <p><button id="wScan">Search for networks</button></p>
     <div id="wList"></div>
@@ -139,7 +149,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
     </form>
   </details>
   <details><summary><span>Change <span class="apn"></span> password</span></summary>
-    <p class="hint">For the ESP32's own network, which opens when your WiFi can't be reached. Devices using it must rejoin with the new password.</p>
+    <p class="hint">For the ESP32's own network, which opens when your WiFi can't be reached. It also protects these settings. Devices using that network must rejoin with the new password.</p>
     <form id="apF">
       <label>New password<input type="password" id="apPass" minlength="8" maxlength="63" autocomplete="new-password" required></label>
       <label class="check"><input type="checkbox" data-show="apPass">Show password</label>
@@ -150,6 +160,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
     <p class="hint">Forgets the WiFi network, the <span class="apn"></span> password and the input names, then restarts. Settings in the amplifier are not changed.</p>
     <button class="danger" id="fReset">Reset to factory defaults</button>
   </details>
+  </div>
 </details>
 
 <details class="card"><summary>Status</summary>
@@ -167,7 +178,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 
 <div id="bar"><div class="ctl">
   <div class="vol" id="vol">&ndash;</div>
-  <input type="range" id="volS" min="0" max="96" value="0" aria-label="Volume">
+  <input type="range" id="volS" min="0" max="96" value="0" disabled aria-label="Volume">
   <div id="volB">
     <button class="big" id="volDn" aria-label="Volume down" title="Tap for one step, hold to keep going">&minus;</button>
     <button class="big" id="mute">Mute</button>
@@ -181,25 +192,31 @@ const NAMES=['Input 1','Input 2','Input 3','Input 4','Input 5','Input 6','Input 
 let S={},since=0,polling=false;
 const editing={};
 
-// fetch that gives up, so a vanished ESP32 is noticed instead of waited for
-function req(url,opts={},ms=3000){
+// Request that gives up, so a vanished ESP32 is noticed instead of waited for. The
+// time limit includes the reply's contents, which can also get stuck half way.
+async function req(url,opts={},ms=3000){
   const stop=new AbortController(),t=setTimeout(()=>stop.abort(),ms);
-  return fetch(url,{cache:'no-store',...opts,signal:stop.signal}).finally(()=>clearTimeout(t));
+  try{
+    const r=await fetch(url,{cache:'no-store',...opts,signal:stop.signal});
+    return {ok:r.ok,status:r.status,text:await r.text()};
+  }finally{clearTimeout(t);}
 }
 let toastT=0;
 function toast(text){$('toast').textContent=text;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').textContent='',5000);}
 
-// Commands go out one at a time, so they can't overtake each other. If one can't be
-// sent, the ones waiting are dropped instead of arriving late. Resolves to true once
-// the ESP32 has accepted the command.
+// Commands go out one at a time, so they can't overtake each other. If the ESP32
+// doesn't answer, the ones waiting are dropped instead of arriving late, except a
+// stop. Resolves to true once the ESP32 has accepted the command, false if it
+// didn't, null if a newer value took its place.
 const LATEST=['volume','bass','treble','balance'];  // only the newest value matters
+const form=o=>new URLSearchParams(Object.entries(o).filter(([,v])=>v!==undefined));
 const queue=[];let sending=false;
-function post(c,p={}){
+function post(c,p={},first=false){
   return new Promise(done=>{
     if(c==='volhold'&&sending)return done(false);
     const last=queue[queue.length-1];
-    if(last&&last.c===c&&LATEST.includes(c)){last.done(false);last.p=p;last.done=done;}
-    else queue.push({c,p,done});
+    if(last&&last.c===c&&LATEST.includes(c)){last.done(null);last.p={...p,was:last.p.was};last.done=done;}
+    else queue[first?'unshift':'push']({c,p,done});
     if(!sending)pump();
   });
 }
@@ -208,11 +225,11 @@ async function pump(){
   while(queue.length){
     const m=queue.shift();let ok=false;
     try{
-      const r=await req('/api/cmd',{method:'POST',body:new URLSearchParams({c:m.c,...m.p})},2000);
-      ok=r.ok;if(!ok)toast(await r.text());
+      const r=await req('/api/cmd',{method:'POST',body:form({c:m.c,...m.p})},2000);
+      ok=r.ok;if(!ok)toast(r.text);
     }catch(e){
-      toast('Not sent: no connection to the ESP32.');
-      queue.splice(0).forEach(x=>x.done(false));
+      toast('No answer from the ESP32. That tap may not have worked.');
+      queue.splice(0).forEach(x=>x.c==='volstop'?queue.push(x):x.done(false));
     }
     m.done(ok);
   }
@@ -237,12 +254,13 @@ $('inUp').onclick=()=>post('inputup');
 $('inDn').onclick=()=>post('inputdown');
 
 // Toggles
-// While the amp hasn't reported a setting, alternate between on and off: it may
-// not answer a command that changes nothing.
-const tried={};
-['power','mute','tape','direct'].forEach(k=>$(k).onclick=()=>{
-  const now=S[k]>=0?S[k]:tried[k]||0;
-  tried[k]=now?0:1;post(k,{v:tried[k]});
+// Remember what was asked for until the amp reports it, so that a quick second tap
+// switches back instead of asking for the same again. Until the amp has reported a
+// setting at all, taps alternate between on and off.
+const TOGGLES=['power','mute','tape','direct'],asked={};
+TOGGLES.forEach(k=>$(k).onclick=async()=>{
+  const now=asked[k]?asked[k].v:S[k],mine=asked[k]={v:now===1?0:1,t:Date.now()};
+  if(await post(k,{v:mine.v})===false&&asked[k]===mine)delete asked[k];
 });
 document.querySelectorAll('#spk button').forEach(b=>b.onclick=()=>post('speakers',{v:b.dataset.v}));
 document.querySelectorAll('#lcd button').forEach(b=>b.onclick=()=>post('lcd',{v:b.dataset.v}));
@@ -263,13 +281,18 @@ slider('trebS','trebV','treble',fmtTone);
 slider('balS','balV','balance',fmtBal);
 
 // Volume slider: moves by the distance dragged, from the current level. Touching
-// the track does nothing, so a stray tap can't make the volume jump.
+// the track does nothing, so a stray tap can't make the volume jump. Each change says
+// which level it started from ("was"), so the ESP32 can refuse it if that is no longer true.
+let dropDrag=()=>{};
 (()=>{
   const s=$('volS');let g=null,cur=0,ended=0;
   const change=v=>{
     v=Math.max(0,Math.min(+s.max,v));if(v===cur)return;
-    cur=v;editing.volS=Date.now();$('vol').textContent=fmtVol(v);post('volume',{v});
+    const was=cur;
+    cur=v;editing.volS=Date.now();$('vol').textContent=fmtVol(v);
+    post('volume',{v,was}).then(ok=>{if(ok===false)dropDrag();});
   };
+  dropDrag=()=>{g=null;ended=Date.now();editing.volS=0;};
   s.addEventListener('pointerdown',e=>{
     if(g||!e.isPrimary||e.button||s.disabled)return;
     cur=+s.value;g={id:e.pointerId,x:e.clientX,from:cur};s.setPointerCapture(e.pointerId);
@@ -283,7 +306,7 @@ slider('balS','balV','balance',fmtBal);
   // The browser's own idea of the position: overruled while touching, otherwise
   // (keyboard, screen reader) accepted in small steps only.
   s.addEventListener('input',()=>{
-    if(!g&&Date.now()-ended>700){
+    if(!g&&!s.disabled&&Date.now()-ended>700){
       const shown=S.volume>=0&&!busy('volS')?S.volume:cur;
       cur=shown;if(Math.abs(s.value-shown)<=10)change(+s.value);
     }
@@ -294,7 +317,7 @@ slider('balS','balV','balance',fmtBal);
 // Volume buttons: tap = one step, hold = keep stepping. The ESP32 does the
 // stepping and stops when the keep-alives stop.
 function volButton(id,dir){
-  const b=$(id);let holdT=0,keep=0,finger=null,ended=0;
+  const b=$(id),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0;
   b.oncontextmenu=e=>e.preventDefault();
   // Keyboard and screen reader: one step per press. A key that is held down repeats,
   // which would pile up steps that keep going after it is released.
@@ -307,7 +330,7 @@ function volButton(id,dir){
     if(finger!==null||e.button)return;  // a second finger must not start another timer
     e.preventDefault();finger=e.pointerId;b.setPointerCapture(finger);editing.volS=0;
     holdT=setTimeout(()=>{
-      holdT=0;post(dir>0?'volup':'voldown');
+      holdT=0;post(start);
       keep=setInterval(()=>post('volhold'),250);
     },350);
   });
@@ -315,7 +338,12 @@ function volButton(id,dir){
     if(finger===null)return;
     finger=null;ended=Date.now();clearInterval(keep);
     if(holdT){clearTimeout(holdT);holdT=0;if(tap)post('volstep',{v:dir});}
-    else post('volstop');
+    else{
+      // A start that is still waiting must not go out after the button was released.
+      const i=queue.findIndex(m=>m.c===start);
+      if(i>=0)queue.splice(i,1)[0].done(false);
+      else post('volstop',{},true);
+    }
   };
   b.addEventListener('pointerup',e=>{if(e.pointerId===finger)end(true);});
   ['pointercancel','lostpointercapture'].forEach(n=>b.addEventListener(n,e=>{if(e.pointerId===finger)end(false);}));
@@ -347,27 +375,36 @@ $('ping').onclick=()=>post('versions');
 $('logC').ontoggle=()=>{$('log').scrollTop=$('log').scrollHeight;};
 
 // WiFi setup
-let W={},wPrevTrial='';
-const wReq=(path,body)=>req(path,{method:body?'POST':'GET',headers:{'X-Azur851A':'1'},body:body&&new URLSearchParams(body)});
+let W={},wPrevTrial='',wKey='',scanning=false;  // wKey: the password, once it was accepted
+const wReq=(path,body)=>req(path,{method:body?'POST':'GET',headers:{'X-Azur851A':'1'},body:body&&form({key:wKey,...body})});
 function wMsg(text,cls=''){const m=$('wMsg');if(m.textContent!==text)m.textContent=text;m.className=cls;}
-async function wPost(path,body){
-  try{const r=await wReq(path,body);if(r.ok)return true;wMsg(await r.text(),'bad');}
-  catch(e){wMsg('Not sent: no connection to the ESP32.','bad');}
-  return false;
+function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;}
+// Returns the reply, or nothing after showing what went wrong.
+async function wPost(path,body={}){
+  try{
+    const r=await wReq(path,body);if(r.ok)return r;
+    if(r.status===401)wLock('');
+    wMsg(r.text,'bad');
+  }catch(e){wMsg('No answer from the ESP32, try again.','bad');}
 }
+$('uF').onsubmit=async e=>{
+  e.preventDefault();const key=$('uKey').value;
+  if(await wPost('/api/wifi/unlock',{key})){wMsg('');wLock(key);$('uKey').value='';wPoll();}
+};
 function wRender(j){
   const first=W.ssid===undefined;W=j;
   document.querySelectorAll('.apn').forEach(e=>e.textContent=j.apSsid);
   const rows=[['Network',j.connected?j.ssid:j.ssid?j.ssid+' (not connected)':'Not set up']];
   if(j.connected)rows.push(['Address','http://'+j.ip],['Name','http://'+j.host+'.local']);
-  rows.push([j.apSsid,j.ap?'On'+(j.apDefault?', default password':''):'Off']);
+  rows.push([j.apSsid,(j.ap?'On':'Off')+(j.apDefault?', default password':'')]);
   const info=$('wInfo');info.textContent='';
   rows.forEach(([k,v])=>{const a=document.createElement('span');a.textContent=k;const b=document.createElement('span');b.textContent=v;info.append(a,b);});
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
-  $('wGo').disabled=$('wScan').disabled=j.trial==='running';
+  $('wGo').disabled=j.trial==='running';$('wScan').disabled=scanning||j.trial==='running';
+  $('wWarn').hidden=!j.apDefault;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment.');
-    else if(j.trial==='ok'&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute.':''),'good');
+    else if(j.trial==='ok'&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute. ':'')+j.trialError,j.trialError?'bad':'good');
     else if(j.trial==='failed'&&!(first&&j.connected))wMsg(j.trialSsid+': '+j.trialError,'bad');
     if(j.trial==='ok')$('wPass').value='';
     wPrevTrial=j.trial;
@@ -375,16 +412,21 @@ function wRender(j){
 }
 async function wPoll(){
   if(document.hidden)return;
-  try{wRender(await(await wReq('/api/wifi')).json());}catch(e){}
+  try{const r=await wReq('/api/wifi');if(r.ok)wRender(JSON.parse(r.text));}catch(e){}
 }
 $('wScan').onclick=async()=>{
-  const b=$('wScan'),list=$('wList');b.disabled=true;b.textContent='Searching\u2026';list.textContent='';
+  if(scanning)return;
+  const b=$('wScan'),list=$('wList');scanning=b.disabled=true;b.textContent='Searching\u2026';list.textContent='';
   let j=null;
   for(let i=0;i<15;i++){
-    try{j=await(await wReq('/api/wifi/scan'+(i?'':'?start=1'))).json();if(!j.scanning)break;}catch(e){}
+    try{
+      const r=await wReq('/api/wifi/scan',i?{}:{start:1});
+      if(!r.ok){if(r.status===401)wLock('');wMsg(r.text,'bad');j=null;break;}
+      j=JSON.parse(r.text);if(!j.scanning)break;
+    }catch(e){}
     await new Promise(r=>setTimeout(r,1000));
   }
-  b.disabled=false;b.textContent='Search again';
+  scanning=b.disabled=false;b.textContent='Search again';
   if(!j||j.scanning||j.failed||!j.networks.length){list.textContent=j&&!j.scanning&&!j.failed?'No networks found.':'Search failed, try again.';return;}
   j.networks.forEach(n=>{
     const e=document.createElement('button'),a=document.createElement('span'),s=document.createElement('span');
@@ -402,7 +444,8 @@ $('wF').onsubmit=async e=>{
 };
 $('apF').onsubmit=async e=>{
   e.preventDefault();
-  if(await wPost('/api/wifi/ap',{pass:$('apPass').value})){$('apPass').value='';wMsg('Password saved.'+(W.ap?' Rejoin '+W.apSsid+' with the new password.':''),'good');}
+  const key=$('apPass').value;
+  if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';wMsg('Password saved. If this device is on '+W.apSsid+', rejoin with the new password.','good');wPoll();}
 };
 $('fReset').onclick=async()=>{
   if(!confirm('Erase the WiFi network, the '+W.apSsid+' password and all input names?'))return;
@@ -421,6 +464,12 @@ function setText(e,s){if(e.textContent!==s)e.textContent=s;}  // no repeated ann
 function press(e,on){e.classList.toggle('active',on);e.setAttribute('aria-pressed',on);}
 function seg(id,v){document.querySelectorAll('#'+id+' button').forEach(b=>press(b,+b.dataset.v===v));}
 
+// Only drag from a level that is certain, not from an old or changing one.
+function volUsable(yes){
+  if(!yes&&!$('volS').disabled)dropDrag();
+  $('volS').disabled=!yes;
+}
+
 function render(j){
   if(j.seq<since){since=0;$('log').textContent='';}
   S=j;
@@ -428,22 +477,22 @@ function render(j){
   const link=$('link'),ok=j.rxAge>=0&&!j.noReply;
   link.className='dot'+(ok?' ok':'');
   link.title=j.rxAge>=0?'Last message from amp '+ago(j.rxAge):'Nothing received from the amp yet - check wiring';
-  setText($('net'),ok?'':j.noReply?'No reply from the amp':'Nothing from the amp yet');
+  setText($('net'),j.storeError?'The ESP32 can\u2019t save settings':ok?'':j.noReply?(j.power===0?'Standby, not answering':'No reply from the amp'):'Nothing from the amp yet');
 
   const p=$('power');
   p.classList.toggle('on',j.power===1);
   p.textContent=j.power===1?'\u23FB On':j.power===0?'\u23FB Standby':'\u23FB Power';
 
   $('volS').max=j.volLimit;
-  if(!busy('volS')){
+  volUsable(!!j.volFresh);
+  if(!busy('volS')||!j.volFresh){
     $('vol').textContent=fmtVol(j.volume);
     $('vol').classList.toggle('up',j.ramp>0);$('vol').classList.toggle('down',j.ramp<0);
     $('volS').value=Math.max(j.volume,0);
-    $('volS').disabled=j.volume<0;  // no level to drag from yet
   }
   press($('mute'),j.mute===1);
 
-  ['power','mute','tape','direct'].forEach(k=>{if(j[k]>=0)delete tried[k];});
+  TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||Date.now()-a.t>2000))delete asked[k];});
   for(let i=1;i<=7;i++){const b=$('in'+i);b.textContent=j.names[i-1]||NAMES[i-1];press(b,j.input===i);}
   const bal=$('bal');
   bal.disabled=!(j.input===1||j.input===2);
@@ -495,11 +544,12 @@ async function poll(){
   try{
     const r=await req('/api/state?since='+since);
     if(!r.ok)throw 0;
-    render(await r.json());misses=0;
+    render(JSON.parse(r.text));misses=0;
   }catch(e){misses++;}
-  polling=false;
+  finally{polling=false;}
   const offline=misses>1;  // one lost request is no reason for alarm
   document.body.classList.toggle('offline',offline);
+  if(misses)volUsable(false);
   if(offline){setText($('net'),'No connection to the ESP32');$('link').className='dot';}
 }
 setInterval(poll,1000);

@@ -78,8 +78,10 @@ String nameKey(int input) {
   return "in" + String(input);
 }
 
+bool storageFailed = false;  // something could not be saved in flash, shown in the web UI
+
 void onAmpInputName(int input, const String& name) {
-  prefs.putString(nameKey(input).c_str(), name);
+  if (prefs.putString(nameKey(input).c_str(), name) < name.length()) storageFailed = true;
 }
 
 // The amp has no "get input name" command, so names set from this UI are
@@ -135,7 +137,9 @@ String stateJson(uint32_t since) {
   o += '{';
   jsonField(o, "power", s.power);
   jsonField(o, "mute", s.mute);
+  int level;
   jsonField(o, "volume", s.volume);
+  jsonField(o, "volFresh", volume.currentLevel(level) ? 1 : 0);  // safe to change from
   jsonField(o, "ramp", s.volumeRamp);
   jsonField(o, "balance", s.balance);
   jsonField(o, "bass", s.bass);
@@ -164,6 +168,7 @@ String stateJson(uint32_t since) {
   jsonField(o, "rxAge", s.lastRxMs ? (long)(now - s.lastRxMs) : -1L);
   jsonField(o, "noReply", s.noReply ? 1 : 0);
   jsonField(o, "volLimit", VOLUME_LIMIT);
+  jsonField(o, "storeError", storageFailed ? 1 : 0);
   jsonField(o, "rssi", WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
   jsonField(o, "uptime", (long)(now / 1000));
   jsonField(o, "seq", (long)logSeq);
@@ -220,6 +225,9 @@ void handleState() {
   server.send(200, "application/json", stateJson((uint32_t)server.arg("since").toInt()));
 }
 
+const uint8_t MAX_WRONG_PASSWORDS = 5;
+const uint32_t PASSWORD_LOCK_MS = 60000;
+
 // Range of "v" for the commands that need it. A missing or wrong value must not
 // silently count as 0, which would mean standby, volume 0 and so on.
 struct ValueRange { const char* command; int lo, hi; };
@@ -238,70 +246,91 @@ void loadBalancedInputs() {
   balancedInput[1] = prefs.getBool("bal2", false);
 }
 
-void rememberBalancedInput() {
-  const Azur851A::State& s = amp.state();
-  if (s.input != 1 && s.input != 2) return;
-  const bool balanced = s.inputBalanced == 1;
-  if (balancedInput[s.input - 1] == balanced) return;
-  balancedInput[s.input - 1] = balanced;
-  prefs.putBool(s.input == 1 ? "bal1" : "bal2", balanced);
+void rememberBalancedInput(int input, bool balanced) {
+  if (input > 2 || balancedInput[input - 1] == balanced) return;
+  balancedInput[input - 1] = balanced;
+  if (prefs.putBool(input == 1 ? "bal1" : "bal2", balanced) == 0) storageFailed = true;
+}
+
+// True if the text is a whole number from lo to hi, without anything around it.
+bool wholeNumber(const String& text, int lo, int hi, int& number) {
+  char* end;
+  const long n = strtol(text.c_str(), &end, 10);
+  if (text.length() == 0 || *end != '\0' || n < lo || n > hi) return false;
+  number = n;
+  return true;
+}
+
+void badRequest(const String& message) {
+  server.send(400, "text/plain", message);
 }
 
 void handleCommand() {
   if (!trustedRequest()) return;
   const String c = server.arg("c");
-  const String value = server.arg("v");
-  char* end;
-  const int v = strtol(value.c_str(), &end, 10);
+  int v = 0;
   for (const ValueRange& r : VALUE_RANGES) {
-    if (c == r.command && (value.length() == 0 || *end != '\0' || v < r.lo || v > r.hi)) {
-      server.send(400, "text/plain", c + ": v must be " + r.lo + " to " + r.hi);
-      return;
-    }
+    if (c != r.command) continue;
+    if (!wholeNumber(server.arg("v"), r.lo, r.hi, v)) return badRequest(c + ": v must be " + r.lo + " to " + r.hi);
   }
 
-  if (c == "power") amp.setPower(v != 0);
-  else if (c == "mute") amp.setMute(v != 0);
-  else if (c == "volume") volume.set(v);
-  else if (c == "volstep") volume.step(v);
+  bool queued = true;  // false = refused, too many commands waiting for the amp
+  if (c == "power") queued = amp.setPower(v != 0);
+  else if (c == "mute") queued = amp.setMute(v != 0);
+  else if (c == "volume") {
+    // "was" is the level the sender is changing from. If the volume has changed since,
+    // for example at the amp itself, the new level could be a big jump: refuse it.
+    if (server.hasArg("was")) {
+      int was, level;
+      if (!wholeNumber(server.arg("was"), 0, 96, was)) return badRequest("was must be 0 to 96");
+      if (!volume.currentLevel(level) || abs(level - was) > 3) {
+        server.send(409, "text/plain", "The volume has changed in the meantime, try again.");
+        return;
+      }
+    }
+    queued = volume.set(v);
+  }
+  else if (c == "volstep") {
+    if (v == 0) return badRequest("volstep: v must be 1 or -1");
+    queued = volume.step(v);
+  }
   else if (c == "volup") volume.holdStart(1);
   else if (c == "voldown") volume.holdStart(-1);
   else if (c == "volhold") volume.holdKeepAlive();
   else if (c == "volstop") volume.holdEnd();
-  else if (c == "balance") amp.setBalance(v);
-  else if (c == "balleft") amp.balanceLeft();
-  else if (c == "balright") amp.balanceRight();
-  else if (c == "bass") amp.setBass(v);
-  else if (c == "treble") amp.setTreble(v);
+  else if (c == "balance") queued = amp.setBalance(v);
+  else if (c == "balleft") queued = amp.balanceLeft();
+  else if (c == "balright") queued = amp.balanceRight();
+  else if (c == "bass") queued = amp.setBass(v);
+  else if (c == "treble") queued = amp.setTreble(v);
   else if (c == "input") {
-    const bool remembered = v <= 2 && balancedInput[v - 1];
-    amp.selectInput(v, server.hasArg("b") ? server.arg("b") == "1" : remembered);
+    int balanced = v <= 2 && balancedInput[v - 1];
+    if (server.hasArg("b") && !wholeNumber(server.arg("b"), 0, 1, balanced)) return badRequest("b must be 0 or 1");
+    queued = amp.selectInput(v, balanced);
   }
-  else if (c == "inputup") amp.inputUp();
-  else if (c == "inputdown") amp.inputDown();
-  else if (c == "tape") amp.setTapeMonitor(v != 0);
-  else if (c == "lcd") amp.setLcdBrightness(v);
-  else if (c == "speakers") amp.setSpeakers(v);
-  else if (c == "direct") amp.setDirect(v != 0);
-  else if (c == "versions") amp.requestVersions();
+  else if (c == "inputup") queued = amp.inputUp();
+  else if (c == "inputdown") queued = amp.inputDown();
+  else if (c == "tape") queued = amp.setTapeMonitor(v != 0);
+  else if (c == "lcd") queued = amp.setLcdBrightness(v);
+  else if (c == "speakers") queued = amp.setSpeakers(v);
+  else if (c == "direct") queued = amp.setDirect(v != 0);
+  else if (c == "versions") queued = amp.requestVersions();
   else if (c == "name") {
-    const int input = server.arg("i").toInt();
+    int input;
     String name = server.arg("n");
     name.trim();
-    if (!amp.setInputName(input, name)) {
-      server.send(400, "text/plain", "Name must be 1-8 plain characters (no ',' or '#').");
-      return;
-    }
-    onAmpInputName(input, name);
+    if (!wholeNumber(server.arg("i"), 1, 8, input)) return badRequest("i must be 1 to 8");
+    if (!Azur851A::validInputName(name)) return badRequest("Name must be 1-8 plain characters (no ',' or '#').");
+    queued = amp.setInputName(input, name);
+    if (queued) onAmpInputName(input, name);
   }
   else if (c == "raw") {
-    if (const char* error = volume.sendRaw(server.arg("s"))) {
-      server.send(400, "text/plain", error);
-      return;
-    }
+    if (const char* error = volume.sendRaw(server.arg("s"))) return badRequest(error);
   }
-  else {
-    server.send(400, "text/plain", "Unknown command");
+  else return badRequest("Unknown command");
+
+  if (!queued) {
+    server.send(503, "text/plain", "Too many commands waiting, try again.");
     return;
   }
   server.send(200, "text/plain", "OK");
@@ -318,9 +347,36 @@ bool fromOurPage() {
   return false;
 }
 
+// The WiFi settings and the factory reset also need the password of the access point,
+// so that not everyone on your network can lock you out.
+bool unlocked() {
+  static uint8_t wrong = 0;
+  static uint32_t lockedMs = 0;
+  if (!fromOurPage()) return false;
+  if (wrong >= MAX_WRONG_PASSWORDS) {
+    if (millis() - lockedMs < PASSWORD_LOCK_MS) {
+      server.send(429, "text/plain", "Too many wrong passwords. Wait a minute and try again.");
+      return false;
+    }
+    wrong = 0;
+  }
+  const String key = server.arg("key");
+  if (wifi.isApPassword(key)) {
+    wrong = 0;
+    return true;
+  }
+  if (key.length() > 0 && ++wrong >= MAX_WRONG_PASSWORDS) lockedMs = millis();
+  server.send(401, "text/plain", key.length() ? "Wrong password." : "This needs the " AP_SSID " password.");
+  return false;
+}
+
 void sendResult(const char* error) {
-  if (error) server.send(400, "text/plain", error);
+  if (error) badRequest(error);
   else server.send(200, "text/plain", "OK");
+}
+
+void handleUnlock() {
+  if (unlocked()) sendResult(nullptr);
 }
 
 void handleWifiState() {
@@ -330,35 +386,50 @@ void handleWifiState() {
 }
 
 void handleWifiScan() {
-  if (!fromOurPage()) return;
+  if (!unlocked()) return;
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", wifi.scanJson(server.arg("start") == "1"));
 }
 
 void handleWifiConnect() {
-  if (fromOurPage()) sendResult(wifi.connectTo(server.arg("ssid"), server.arg("pass")));
+  if (unlocked()) sendResult(wifi.connectTo(server.arg("ssid"), server.arg("pass")));
 }
 
 void handleApPassword() {
-  if (fromOurPage()) sendResult(wifi.setApPassword(server.arg("pass")));
+  if (unlocked()) sendResult(wifi.setApPassword(server.arg("pass")));
 }
 
 // Erases everything stored in flash (WiFi network, access point password, input
-// names) and restarts. Settings inside the amplifier itself are not touched.
-void factoryReset() {
+// names). Settings inside the amplifier itself are not touched.
+bool eraseSettings() {
   Serial.println("Factory reset");
+  const bool wifiErased = wifi.forget();
+  return prefs.clear() && wifiErased;
+}
+
+void restart() {
   amp.stopNow();
   delay(500);  // let the HTTP reply out
-  WiFi.mode(WIFI_OFF);
-  nvs_flash_deinit();
-  nvs_flash_erase();
   ESP.restart();
 }
 
 void handleFactoryReset() {
-  if (!fromOurPage()) return;
+  if (!unlocked()) return;
+  if (!eraseSettings()) {
+    server.send(500, "text/plain", "The settings could not be erased. Hold the BOOT button for 10 seconds instead.");
+    return;
+  }
   server.send(200, "text/plain", "OK");
-  factoryReset();
+  restart();
+}
+
+// The BOOT button also erases the storage itself, in case that is what is broken.
+void resetFromButton() {
+  eraseSettings();
+  WiFi.mode(WIFI_OFF);
+  nvs_flash_deinit();
+  if (nvs_flash_erase() != ESP_OK) Serial.println("Could not erase the storage");
+  restart();
 }
 
 void checkResetButton() {
@@ -370,7 +441,7 @@ void checkResetButton() {
     pressed = true;
     pressedMs = millis();
   } else if (millis() - pressedMs > RESET_HOLD_MS) {
-    factoryReset();
+    resetFromButton();
   }
 }
 
@@ -393,6 +464,7 @@ void setup() {
   amp.stopNow();  // in case a reset interrupted a volume change
   loadInputNames();
   loadBalancedInputs();
+  amp.onInput(rememberBalancedInput);
 
   pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
   wifi.begin();
@@ -412,7 +484,8 @@ void setup() {
   server.on("/api/state", HTTP_GET, handleState);
   server.on("/api/cmd", HTTP_POST, handleCommand);
   server.on("/api/wifi", HTTP_GET, handleWifiState);
-  server.on("/api/wifi/scan", HTTP_GET, handleWifiScan);
+  server.on("/api/wifi/scan", HTTP_POST, handleWifiScan);
+  server.on("/api/wifi/unlock", HTTP_POST, handleUnlock);
   server.on("/api/wifi/connect", HTTP_POST, handleWifiConnect);
   server.on("/api/wifi/ap", HTTP_POST, handleApPassword);
   server.on("/api/factory-reset", HTTP_POST, handleFactoryReset);
@@ -446,7 +519,6 @@ void handleUsbSerial() {
 void loop() {
   amp.loop();
   volume.loop();
-  rememberBalancedInput();
   wifi.loop();
   server.handleClient();
   if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.handle();

@@ -18,7 +18,8 @@ public:
     int8_t volume = UNKNOWN;       // 0..96
     int8_t volumeRamp = 0;         // 1 increasing, -1 decreasing, 0 stopped
     bool volumeFresh = false;      // volume is current: false until reported, and while ramping
-    uint32_t volumeReports = 0;    // counts the levels reported by the amp
+    uint32_t volumeReports = 0;    // counts the levels reported by the amp ...
+    int8_t recentLevels[16];       // ... and holds the last ones, level n at [n % 16]
     int8_t balance = UNKNOWN;      // 0..16, 8 = centre
     int8_t bass = UNKNOWN;         // 0..30, 15 = flat
     int8_t treble = UNKNOWN;       // 0..30, 15 = flat
@@ -41,6 +42,7 @@ public:
 
   typedef void (*LogHandler)(bool tx, const char* line);
   typedef void (*InputNameHandler)(int input, const String& name);
+  typedef void (*InputHandler)(int input, bool balanced);
 
   void begin(HardwareSerial& port, int rxPin, int txPin);
   void loop();
@@ -48,34 +50,38 @@ public:
   State& state() { return state_; }
   void onLog(LogHandler h) { logHandler_ = h; }
   void onInputName(InputNameHandler h) { nameHandler_ = h; }
+  void onInput(InputHandler h) { inputHandler_ = h; }  // called for every reported input
+
+  // All commands return false when the queue is full and the command was refused.
 
   // Group 1: control commands
-  void selectInput(int input, bool balanced = false); // 1..7, balanced only for 1 & 2
-  void inputUp();
-  void inputDown();
-  void setTapeMonitor(bool on);
-  void setPower(bool on);
-  void setMute(bool on);
-  void setVolume(int level);         // 0..96
+  bool selectInput(int input, bool balanced = false); // 1..7, balanced only for 1 & 2
+  bool inputUp();
+  bool inputDown();
+  bool setTapeMonitor(bool on);
+  bool setPower(bool on);
+  bool setMute(bool on);
+  bool setVolume(int level);         // 0..96
   // There is no volumeUp(): the amp would keep raising the volume until it gets
   // Volume Stop. See VolumeControl, which also enforces the volume limit.
-  void volumeDown();                 // ramps until volumeStop()
-  void volumeStop();
+  bool volumeDown();                 // ramps until volumeStop()
+  bool volumeStop();
   void stopNow();                    // Volume Stop straight to the port, before a restart
-  void setBalance(int level);        // 0..16, 8 = centre
-  void balanceLeft();
-  void balanceRight();
-  void setLcdBrightness(int level);  // 0 off, 1 dim, 2 bright
-  void setSpeakers(int selection);   // 0 A, 1 A+B, 2 B
-  void setBass(int level);           // 0..30, 15 = flat
-  void setTreble(int level);         // 0..30, 15 = flat
-  void setDirect(bool on);
+  bool setBalance(int level);        // 0..16, 8 = centre
+  bool balanceLeft();
+  bool balanceRight();
+  bool setLcdBrightness(int level);  // 0 off, 1 dim, 2 bright
+  bool setSpeakers(int selection);   // 0 A, 1 A+B, 2 B
+  bool setBass(int level);           // 0..30, 15 = flat
+  bool setTreble(int level);         // 0..30, 15 = flat
+  bool setDirect(bool on);
 
   // Group 2: setup commands
-  void requestVersions();
-  bool setInputName(int input, const String& name); // 1..8, 1-8 printable chars
+  bool requestVersions();
+  static bool validInputName(const String& name);   // 1-8 plain characters
+  bool setInputName(int input, const String& name); // 1..8, name must be valid
 
-  // Queues a complete frame such as "#1,20,2" unchecked. False = queue full.
+  // Queues a complete frame such as "#1,20,2" unchecked.
   bool sendRaw(const String& line);
 
   static const char* errorText(int code);
@@ -84,20 +90,23 @@ private:
   static const uint8_t TX_QUEUE_LEN = 16;
   static const uint32_t TX_GAP_MS = 40;
   static const uint32_t REPLY_MS = 1500;
+  static const uint32_t HEARTBEAT_MS = 5000;
   static const size_t RX_BUF_LEN = 32;
 
-  void send(uint8_t group, uint8_t number, const char* data = "", bool coalesce = false);
+  bool send(uint8_t group, uint8_t number, const char* data = "", bool coalesce = false);
   bool enqueue(const String& line);
   void handleLine(const char* line);
   void handleSetupReply(int number, const char* data);
   void handleUpdate(int number, const char* data);
   void handleVolume(const char* data);
   void checkLink();
+  void heardFromAmp();
 
   HardwareSerial* port_ = nullptr;
   State state_;
   LogHandler logHandler_ = nullptr;
   InputNameHandler nameHandler_ = nullptr;
+  InputHandler inputHandler_ = nullptr;
 
   char rxBuf_[RX_BUF_LEN];
   size_t rxLen_ = 0;
@@ -109,4 +118,6 @@ private:
 
   enum Link { LINK_IDLE, LINK_WAITING, LINK_PINGED } link_ = LINK_IDLE;
   uint32_t linkMs_ = 0;              // when the unanswered frame was sent
+  uint8_t pings_ = 0;                // unanswered in a row
+  bool heartbeat_ = false;           // that frame was a heartbeat, keep it out of the log
 };

@@ -6,6 +6,7 @@ static const uint32_t ATTEMPT_MS   = 20000;  // give up joining after this long
 static const uint32_t REJOIN_MS    = 6000;   // retry within an attempt
 static const uint32_t RETRY_MS     = 30000;  // pause between attempts while the AP is open
 static const uint32_t AP_LINGER_MS = 60000;  // keep the AP after a successful setup so the page can show the new address
+static const uint32_t AP_RETRY_MS  = 5000;   // pause before trying to start the AP again
 static const uint32_t REPLY_MS     = 500;    // let the HTTP reply out before the network changes
 
 // SSIDs may be UTF-8, so bytes above 0x7E pass through unchanged.
@@ -14,8 +15,13 @@ static void jsonText(String& out, const String& s) {
   for (size_t i = 0; i < s.length(); i++) {
     const char c = s[i];
     if (c == '"' || c == '\\') out += '\\';
-    if ((uint8_t)c < 0x20 || c == 0x7F) out += '?';
-    else out += c;
+    if ((uint8_t)c < 0x20) {
+      char escaped[8];
+      snprintf(escaped, sizeof(escaped), "\\u%04x", c);
+      out += escaped;
+    } else {
+      out += c;
+    }
   }
   out += '"';
 }
@@ -36,10 +42,39 @@ static bool isHexKey(const String& p) {
   return true;
 }
 
+// The network name and password are stored together as one value, so that a power cut
+// can't leave a new name with an old password: <name length><name><password>
+void WifiSetup::loadNetwork() {
+  uint8_t data[1 + 32 + 64];
+  const size_t length = prefs_.getBytesLength("sta");
+  if (length < 2 || length > sizeof(data) || prefs_.getBytes("sta", data, sizeof(data)) != length) return;
+  const size_t nameLength = data[0];
+  if (nameLength == 0 || nameLength > 32 || 1 + nameLength > length) return;
+  for (size_t i = 1; i < length; i++) (i <= nameLength ? ssid_ : password_) += (char)data[i];
+}
+
+bool WifiSetup::saveNetwork() {
+  uint8_t data[1 + 32 + 64], check[sizeof(data)];
+  const size_t length = 1 + ssid_.length() + password_.length();
+  if (length > sizeof(data)) return false;
+  data[0] = ssid_.length();
+  memcpy(data + 1, ssid_.c_str(), ssid_.length());
+  memcpy(data + 1 + ssid_.length(), password_.c_str(), password_.length());
+  return prefs_.putBytes("sta", data, length) == length &&
+         prefs_.getBytes("sta", check, sizeof(check)) == length && memcmp(data, check, length) == 0;
+}
+
+bool WifiSetup::forget() {
+  return prefs_.clear();
+}
+
+bool WifiSetup::isApPassword(const String& password) const {
+  return password == apPassword_;
+}
+
 void WifiSetup::begin() {
   prefs_.begin("net", false);
-  ssid_ = prefs_.getString("ssid", "");
-  password_ = prefs_.getString("pass", "");
+  loadNetwork();
   apPassword_ = prefs_.getString("appass", DEFAULT_AP_PASSWORD);
 
   WiFi.persistent(false);         // this class remembers the network itself
@@ -51,7 +86,9 @@ void WifiSetup::begin() {
 
 void WifiSetup::startAp() {
   apStopPending_ = false;
+  apWanted_ = true;
   if (apOn_) return;
+  apTriedMs_ = millis();
   apOn_ = WiFi.softAP(AP_SSID, apPassword_.c_str());
   Serial.printf("Access point '%s' %s, open http://%s\n", AP_SSID, apOn_ ? "started" : "FAILED",
                 WiFi.softAPIP().toString().c_str());
@@ -59,6 +96,7 @@ void WifiSetup::startAp() {
 
 void WifiSetup::stopAp() {
   apStopPending_ = false;
+  apWanted_ = false;
   if (!apOn_) return;
   WiFi.softAPdisconnect(true);
   apOn_ = false;
@@ -83,14 +121,17 @@ void WifiSetup::onJoined() {
   if (trial_ == TRIAL_RUNNING) {
     ssid_ = trySsid_;
     password_ = tryPassword_;
-    prefs_.putString("ssid", ssid_);
-    prefs_.putString("pass", password_);
     trial_ = TRIAL_OK;
-    apStopPending_ = apOn_;
-    apStopMs_ = millis();
+    if (!saveNetwork()) trialError_ = "The network could not be saved, so it will be forgotten at the next restart.";
+    stopApLater();
   } else {
     stopAp();
   }
+}
+
+void WifiSetup::stopApLater() {
+  apStopPending_ = apWanted_ = apOn_;
+  apStopMs_ = millis();
 }
 
 void WifiSetup::onAttemptFailed() {
@@ -123,7 +164,7 @@ void WifiSetup::loop() {
   }
   if (apRestartPending_ && now - actionMs_ > REPLY_MS) {
     apRestartPending_ = false;
-    if (apOn_) {
+    if (apOn_ && !apStopPending_) {  // if it is about to stop, let the page finish
       stopAp();
       startAp();
     }
@@ -147,7 +188,11 @@ void WifiSetup::loop() {
     startAttempt(ssid_, password_);
   }
 
-  if (apStopPending_ && connected_ && now - apStopMs_ > AP_LINGER_MS) stopAp();
+  // The AP must come up when it is needed, and never stay on next to your own WiFi.
+  if (apWanted_ && !apOn_ && now - apTriedMs_ > AP_RETRY_MS) startAp();
+  if (connected_ && apOn_ && !apStopPending_) stopApLater();
+  // Not `now`: saving the network above took a moment, so apStopMs_ may be later.
+  if (apStopPending_ && connected_ && millis() - apStopMs_ > AP_LINGER_MS) stopAp();
 }
 
 const char* WifiSetup::connectTo(const String& ssid, const String& password) {

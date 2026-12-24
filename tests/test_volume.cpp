@@ -1,0 +1,235 @@
+// The volume must never run away or jump up, whatever fails. Tests VolumeControl and
+// the amp driver against a simulated 851A.
+#include "testing.h"
+#include "VolumeControl.h"
+
+// Like the real amp, it keeps raising the volume after Volume Up until Volume Stop.
+struct Amp {
+  HardwareSerial port;
+  int volume = 30, ramp = 0, highest = 0, volumeUps = 0;
+  bool unplugged = false;      // nothing gets through, in either direction
+  bool mutedReplies = false;   // commands arrive, replies are lost
+  bool stopReplies = true;     // answers Volume Stop with its level
+  bool rampReports = false;    // reports every level while ramping
+  int losesFrames = 0;         // number of commands that get lost
+  std::vector<std::string> got;
+  uint32_t rampMs = 0;
+
+  Amp() { port.sink = [this](std::string f) { receive(f); }; }
+
+  void say(const char* format, int value = 0) {
+    char line[32];
+    snprintf(line, sizeof(line), format, value);
+    if (!unplugged && !mutedReplies) port.feed(line);
+  }
+  void turnKnob(int level) { volume = level; say("#4,13,%02d\r", level); }
+
+  void receive(const std::string& f) {
+    if (unplugged) return;
+    if (f != "#2,02,") got.push_back(f);
+    if (losesFrames > 0) { losesFrames--; return; }
+    if (f.rfind("#1,13,", 0) == 0) { volume = atoi(f.c_str() + 6); say("#4,13,%02d\r", volume); }
+    else if (f == "#1,14,") { ramp = 1; volumeUps++; say("#4,14,\r"); }
+    else if (f == "#1,15,") { ramp = -1; say("#4,15,\r"); }
+    else if (f == "#1,16,") { bool was = ramp != 0; ramp = 0; if (was || stopReplies) say("#4,16,%02d\r", volume); }
+    else if (f == "#2,02,") say("#3,02,1.0\r");
+  }
+  void tick() {
+    if (ramp && fakeMs - rampMs >= 50) {
+      rampMs = fakeMs;
+      volume = constrain(volume + ramp, 0, 96);
+      if (rampReports) say("#4,13,%02d\r", volume);
+    }
+    if (volume > highest) highest = volume;
+  }
+};
+
+struct Rig {
+  Amp amp;
+  Azur851A driver;
+  VolumeControl control;
+  Rig(int limit = 96, int level = 30) : control(driver, limit) { amp.volume = level; driver.begin(amp.port, 1, 2); }
+
+  void run(int ms, bool loopBlocked = false) {
+    for (int i = 0; i < ms; i++) {
+      fakeMs++;
+      amp.tick();
+      if (!loopBlocked) { driver.loop(); control.loop(); }
+    }
+  }
+  // Lets the driver find out the volume, then starts counting afresh.
+  void learn() { driver.volumeStop(); run(200); amp.highest = amp.volume; amp.got.clear(); }
+  void hold(int direction, int ms) {
+    control.holdStart(direction);
+    for (int i = 0; i < ms; i += 250) { run(250); control.holdKeepAlive(); }
+  }
+  int known() { int level; return control.currentLevel(level) ? level : -1; }
+};
+
+void testTapsAndHolds() {
+  { Rig r; r.learn();
+    for (int i = 0; i < 3; i++) r.control.step(1);
+    r.run(500); CHECK(r.amp.volume == 33);
+    r.control.step(-1); r.run(300); CHECK(r.amp.volume == 32);
+    r.control.step(50); r.run(300); CHECK(r.amp.volume == 33);
+    r.control.step(0); r.run(300); CHECK(r.amp.volume == 33); }
+  { Rig r; r.learn(); r.hold(1, 1500);
+    int at = r.amp.volume; CHECK(at >= 38 && at <= 42);
+    r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume <= at + 1);
+    r.hold(-1, 1000); CHECK(r.amp.volume < at); CHECK(r.amp.volumeUps == 0); }
+  // Phone vanishes during a hold
+  { Rig r; r.learn(); r.hold(1, 500); int at = r.amp.volume; r.run(10000); CHECK(r.amp.volume <= at + 5); }
+  // Keep-alives that never stop
+  { Rig r; r.learn(); r.hold(1, 60000); CHECK(r.amp.highest == 60); }
+  // ESP32 busy, or dead, during a hold
+  { Rig r; r.learn(); r.hold(1, 500); int at = r.amp.volume;
+    r.run(10000, true); CHECK(r.amp.volume == at); r.run(2000); CHECK(r.amp.volume <= at + 1); }
+  { Rig r; r.learn(); r.hold(1, 500); int at = r.amp.volume; r.run(30000, true); CHECK(r.amp.volume == at); }
+  // Clock wraps around during a hold
+  { uint32_t before = fakeMs; fakeMs = 0xFFFFFFFF - 900;
+    Rig r; r.learn(); r.hold(1, 1500); r.control.holdEnd();
+    int at = r.amp.volume; CHECK(at >= 38 && at <= 42); r.run(3000); CHECK(r.amp.volume <= at + 1); fakeMs = before; }
+}
+
+void testLostConnection() {
+  // Replies are lost during a hold: stop, and forget the level
+  { Rig r; r.learn(); r.hold(1, 500); r.amp.mutedReplies = true; int at = r.amp.volume;
+    r.hold(1, 5000); CHECK(r.amp.volume <= at + 4); CHECK(r.driver.state().volume == -1); }
+  // The cable is out while someone turns the amp down from 55 to 10, then - is pressed
+  for (int outage : { 9000, 30000, 600000 }) {
+    Rig r(96, 55); r.learn(); CHECK(r.known() == 55);
+    r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10; r.run(outage); CHECK(r.known() == -1);
+    r.amp.unplugged = false; r.control.step(-1); r.run(3000);
+    CHECK(r.amp.volume <= 10 && r.amp.volume >= 8); CHECK(r.amp.highest == 10); }
+  // The same, with an unrelated command during the outage
+  { Rig r(96, 55); r.learn(); r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10;
+    r.driver.setMute(true); r.run(6000); CHECK(r.driver.state().noReply);
+    r.amp.unplugged = false; r.control.step(-1); r.run(3000); CHECK(r.amp.highest == 10); }
+  // Tapping again and again on a dead cable must not build up a level
+  { Rig r; r.learn(); r.amp.unplugged = true;
+    for (int i = 0; i < 20; i++) { r.control.step(1); r.run(400); }
+    r.amp.unplugged = false; r.amp.volume = r.amp.highest = 10; r.run(200); r.control.step(1); r.run(3000);
+    CHECK(r.amp.highest <= 13); }
+  // The level comes back by itself after the cable is back
+  { Rig r; r.learn(); r.amp.unplugged = true; r.run(20000); r.amp.volume = 12; r.amp.unplugged = false; r.run(8000);
+    CHECK(!r.driver.state().noReply); CHECK(r.known() == 12); }
+  // A quiet amp that answers is not mistaken for a lost one, also when one reply is lost
+  { Rig r; r.learn(); r.run(600000); CHECK(r.known() == 30); CHECK(!r.driver.state().noReply);
+    r.amp.losesFrames = 1; r.run(20000); CHECK(r.known() == 30); }
+}
+
+void testChangesElsewhere() {
+  // Requested 55, that reply got lost, someone turns the amp down to 10, then - is pressed
+  { Rig r; r.learn(); r.amp.mutedReplies = true; r.control.set(55); r.run(100);
+    r.amp.mutedReplies = false; r.amp.turnKnob(10); r.amp.highest = 10; r.run(200);
+    r.control.step(-1); r.run(3000); CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
+  { Rig r; r.learn(); r.control.set(55); r.run(100); r.amp.turnKnob(10); r.run(50);
+    r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
+  // The amp passes through the levels in between on its way down: - still goes lower
+  { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
+    r.amp.say("#4,13,54\r"); r.run(20); r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
+  // A louder report than requested, and no confirmation: don't trust either
+  { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
+    r.amp.say("#4,13,54\r"); r.run(2000); r.amp.highest = 10; r.control.step(-1); r.run(3000); CHECK(r.amp.highest == 10); }
+  // Replies to quick taps are not mistaken for someone else's changes
+  { Rig r; r.learn(); for (int i = 0; i < 12; i++) { r.control.step(1); r.run(45); } r.run(500); CHECK(r.amp.volume == 42); }
+  // The amp refuses to go louder than its own maximum
+  { Rig r(96, 40); r.learn(); r.amp.mutedReplies = true; r.control.step(1); r.run(60); r.amp.mutedReplies = false;
+    r.amp.turnKnob(40); r.run(3000); CHECK(r.known() == 40); }
+}
+
+void testUnknownLevel() {
+  { Rig r; r.control.step(1); r.run(2000); CHECK(r.amp.volume == 31); CHECK(r.amp.volumeUps == 0); }
+  // Volume Stop isn't answered: find out by nudging the volume down
+  { Rig r; r.amp.stopReplies = false; r.control.step(1); r.run(2500);
+    CHECK(r.amp.volume >= 28 && r.amp.volume <= 31 && r.amp.highest <= 31);
+    CHECK(r.amp.ramp == 0 && r.driver.state().volume == r.amp.volume); }
+  { Rig r; r.amp.stopReplies = false; r.control.step(1);
+    while (r.amp.ramp == 0) r.run(1);
+    r.amp.losesFrames = 1; r.run(3000); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
+  { Rig r; r.amp.stopReplies = false; r.control.step(1);
+    while (r.amp.ramp == 0) r.run(1);
+    r.run(5000, true); r.run(3000); CHECK(r.amp.ramp == 0); CHECK(r.amp.highest <= 31); }
+  { Rig r; r.hold(1, 2000); r.control.holdEnd(); r.run(500);
+    CHECK(r.amp.volume > 30 && r.amp.volume < 45); CHECK(r.amp.volumeUps == 0); }
+  { Rig r(40, 60); r.control.step(1); r.run(2500); CHECK(r.amp.volume == 40); }
+}
+
+void testLimit() {
+  { Rig r(40); r.learn();
+    r.control.set(96); r.run(300); CHECK(r.amp.volume == 40);
+    r.control.step(1); r.run(300); r.hold(1, 3000);
+    CHECK(!r.control.sendRaw("#1,13,96")); r.run(300);
+    CHECK(!r.control.sendRaw("1,13,96")); r.run(300); CHECK(r.amp.highest == 40);
+    r.amp.turnKnob(70); r.run(1500); CHECK(r.amp.volume == 40);
+    r.amp.rampReports = true; r.amp.ramp = 1; r.run(3000); CHECK(r.amp.volume == 40 && r.amp.ramp == 0); }
+  // Turned up at the amp, which only reports the level at the end
+  { Rig r(40); r.learn(); r.amp.ramp = 1; r.amp.say("#4,14,\r"); r.run(1000);
+    r.amp.ramp = 0; r.amp.say("#4,16,%02d\r", r.amp.volume); r.run(1500); CHECK(r.amp.volume == 40); }
+  // Someone asks for 10 just as the amp reports a level above the limit
+  { Rig r(60); r.learn(); r.run(2000); r.amp.turnKnob(70); r.control.set(10); r.run(3000); CHECK(r.amp.volume == 10); }
+  { Rig r(60); r.learn(); r.run(2000); r.amp.turnKnob(70); r.run(10); r.control.set(10); r.run(3000); CHECK(r.amp.volume == 10); }
+}
+
+void testRawCommands() {
+  Rig r; r.learn();
+  for (const char* bad : { "#1,14,", "1,14,", "#1,14", "#1,16,\r#1,13,96", "#1,16,#1,14,", "#1,13,960", "#1,13,", "#1,13,9x",
+                           "#1,13,-1", "#1,13,97", "#1,13,99", "", "#", "#1,2,0", "#1, 14," })
+    CHECK(r.control.sendRaw(bad) != nullptr);
+  r.run(500); CHECK(r.amp.got.empty());
+  CHECK(!r.control.sendRaw("#1,20,2")); CHECK(!r.control.sendRaw(" 2,03,3,DAB \r")); r.run(200);
+  CHECK(r.amp.got.size() == 2 && r.amp.got[0] == "#1,20,2" && r.amp.got[1] == "#2,03,3,DAB");
+}
+
+void testQueue() {
+  // A full queue refuses commands and says so, but always has room for Volume Stop
+  { Rig r; r.learn(); r.driver.volumeDown(); int refused = 0;
+    for (int i = 0; i < 40; i++) refused += !r.driver.inputUp();
+    CHECK(refused == 26); CHECK(!r.driver.setInputName(1, "DAB")); CHECK(!(r.driver.state().inputNames[0] == "DAB"));
+    CHECK(!r.control.set(50)); CHECK(r.known() == 30); CHECK(!r.control.step(1)); CHECK(r.control.sendRaw("#1,13,20") != nullptr);
+    CHECK(r.driver.volumeStop()); r.run(2000);
+    CHECK(r.amp.got.size() == 16 && r.amp.got.front() == "#1,15," && r.amp.got.back() == "#1,16,"); }
+  // Commands keep their order; only a repeated last one is replaced
+  { Rig r; r.learn(); r.driver.inputUp(); r.driver.setBalance(8); r.driver.balanceRight(); r.driver.setBalance(9); r.driver.setBalance(10); r.run(500);
+    std::vector<std::string> expected = { "#1,09,", "#1,17,08", "#1,18,", "#1,17,10" }; CHECK(r.amp.got == expected); }
+  { Rig r; r.learn(); r.driver.setVolume(20); r.driver.volumeDown(); r.driver.volumeStop(); r.driver.setVolume(25); r.run(500);
+    CHECK(r.amp.got.size() == 4 && r.amp.volume == 25); }
+}
+
+int inputs = 0, lastBalanced = -1;
+int logged = 0;
+
+void testReplies() {
+  { Rig r; r.learn(); r.amp.port.feed("#4,13,999\r#4,13,\r#4,13,3x\r#4,13\r#4,16,\r"); r.run(5); CHECK(r.driver.state().volume == 30); }
+  // Noise is no sign of life
+  { Rig r; for (const char* noise : { "#\r", "#zz\r", "#4\r", "#4,x\r", "#1,13,20\r", "#9,01,\r", "\xff\xfe\r" }) r.amp.port.feed(noise);
+    r.driver.loop(); CHECK(r.driver.state().lastRxMs == 0);
+    r.amp.port.feed("#4,12,1\r"); r.driver.loop(); CHECK(r.driver.state().lastRxMs != 0); }
+  // The age of a message is right at every moment, and stays old after the clock wraps
+  { Rig r; int wrong = 0;
+    for (int i = 0; i < 300; i++) { r.amp.port.feed("#4,12,1\r"); fakeMs += 1 + i % 3; r.driver.loop(); if (fakeMs - r.driver.state().lastRxMs > 10) wrong++; }
+    CHECK(wrong == 0);
+    r.amp.unplugged = true; r.amp.port.feed("#5,01,\r"); r.driver.loop();
+    for (int i = 0; i < 120; i++) { fakeMs += 12u * 3600 * 1000; r.driver.loop(); }
+    CHECK(fakeMs - r.driver.state().lastRxMs >= 86000000u); CHECK(fakeMs - r.driver.state().lastErrorMs >= 86000000u); }
+  // Every reported input is passed on, also when two arrive together
+  { Rig r; r.driver.onInput([](int input, bool balanced) { inputs = inputs * 10 + input; if (input == 1) lastBalanced = balanced; });
+    r.amp.port.feed("#4,01,1\r#4,03,\r"); r.driver.loop(); CHECK(inputs == 13); CHECK(lastBalanced == 1); }
+  // The regular check of the connection stays out of the log, a requested one doesn't
+  { Rig r; r.run(200); r.driver.onLog([](bool, const char*) { logged++; }); r.run(30000); CHECK(logged == 0);
+    r.driver.requestVersions(); r.run(300); CHECK(logged == 3); }
+  // Stop at start-up, after a frame that was cut off
+  { Rig r; r.amp.ramp = 1; r.amp.port.out = "#1,1"; r.driver.stopNow(); CHECK(r.amp.ramp == 0); }
+}
+
+int main() {
+  testTapsAndHolds();
+  testLostConnection();
+  testChangesElsewhere();
+  testUnknownLevel();
+  testLimit();
+  testRawCommands();
+  testQueue();
+  testReplies();
+  return finish("volume and driver");
+}

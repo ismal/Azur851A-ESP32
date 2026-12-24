@@ -66,17 +66,18 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 
 1. On your phone or PC, join the WiFi network **`CA851A`** with password **`cambridge-audio`**.
 2. Open `http://192.168.4.1`. If the phone warns that this network has no internet, stay connected.
-3. In the **WiFi** section at the top press **Search for networks**, choose yours, enter its password and press **Connect**.
+3. In the **WiFi** section at the top enter the same password to unlock the settings. Press **Search for networks**, choose yours, enter its password and press **Connect**.
    The ESP32 only supports 2.4 GHz networks. The details are saved once the connection has worked.
 4. Join your own network again and open `http://azur851a.local`, or the address the page showed.
    `CA851A` switches off a minute later.
-5. Change the `CA851A` password in the **WiFi** section, which is now folded away further down the page. The default one is public.
+5. Change the `CA851A` password in the **WiFi** section, which is now folded away further down the page. The default one is
+   public, and this password also protects the WiFi settings and the factory reset.
 
 If your network can't be reached for about 20 seconds, `CA851A` comes back so you can still control the amp or choose
 another network. The ESP32 keeps trying your network every 30 seconds while nobody is using `CA851A`.
 
 **Factory reset** erases the WiFi network, the `CA851A` password, the input names and the balanced choice stored in the ESP32. Use the button in
-the WiFi section or, if you can't get in, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
+the WiFi section or, if you can't get in or forgot the password, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
 
 ### Status LED
 
@@ -98,7 +99,7 @@ because anyone on your network could replace the firmware.
 
 ## Using it
 
-- The green dot next to the title means the amp is answering. If it stops, the page says so after your next command. Press
+- The green dot next to the title means the amp is answering. The ESP32 checks this every few seconds. Press
   **Ping amp** to request the software and protocol versions. A reply confirms the wiring is correct.
 - **Status starts as "–".** The protocol has no commands to read the amp's settings. The amp only reports
   a setting when it changes, whether from the front panel, the IR remote or this UI. Each field fills in the first time that setting
@@ -107,12 +108,16 @@ because anyone on your network could replace the firmware.
   sends it. Tapping or holding −/+ sends single "go to volume" steps, so if the browser, WiFi, ESP32 or serial cable fails, the
   volume stays where it is. One hold raises it by at most 30 steps. The slider moves by the distance you drag, and touching the
   track does nothing. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
-  above the limit. It is set to 60 of 96; use 96 for no limit.
+  above the limit. It is set to 60 of 96; use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the
+  amp or with the IR remote can go above the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
+- **Old volume levels are not trusted:** when the amp stops answering, for example because the cable is out, the ESP32 forgets the
+  volume. The slider only works when the current level is certain, and a change that starts from an outdated level is refused.
+  A cable that is out for only a few seconds can go unnoticed.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
   a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
   so selecting the input again keeps it, from any phone.
-- **Lost connection:** the page turns grey and says so. A tap that couldn't be sent shows a message and is not sent later.
+- **Lost connection:** the page turns grey and says so. A tap that got no answer shows a message and is not sent again.
 - **Input names:** the amp can't report its stored names, so the UI shows the names you set from here.
 - In the Serial Monitor you can type raw frames such as `#1,13,20` to send them to the amp. Volume Up (`#1,14,`) is blocked and
   `#1,13` obeys `VOLUME_LIMIT`, the same as in the web UI.
@@ -128,7 +133,7 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 |---|---|---|
 | `power` | `v=0/1` | Standby / on |
 | `mute` | `v=0/1` | Mute off / on |
-| `volume` | `v=0..96` | Go to volume (capped at `VOLUME_LIMIT`) |
+| `volume` | `v=0..96`, optional `was` | Go to volume (capped at `VOLUME_LIMIT`). With `was`, the level you are changing from, it is refused (409) if the volume is no longer about that |
 | `volstep` | `v=+1/-1` | Step volume |
 | `volup` / `voldown` / `volhold` / `volstop` | | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up) |
 | `input` | `v=1..7`, optional `b=1` balanced / `b=0` unbalanced (inputs 1 and 2) | Select input; without `b` the socket used last |
@@ -144,17 +149,23 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 | `versions` | | Ask the amp for its versions |
 | `raw` | `s=#1,13,20` | Send a raw frame (`#1,14,` is refused) |
 
+Replies: 200 = queued for the amp, 400 = wrong field, 409 = volume changed in the meantime, 503 = too many commands waiting, try again.
+
 Example: `curl -X POST -d "c=volume&v=30" http://azur851a.local/api/cmd`
 
 Requests from other web sites are refused. For the same reason the ESP32 only answers to its IP address, `azur851a`,
-`azur851a.local` and common router suffixes such as `.lan` and `.home`. There is no login: anyone on your network can use the page.
+`azur851a.local` and common router suffixes such as `.lan` and `.home`. Anyone on your
+network can control the amp; only the WiFi settings and the factory reset need a password.
 
-WiFi setup. All except the first need the header `X-Azur851A: 1`, so that other web sites can't send them:
+WiFi setup. All except the first need the header `X-Azur851A: 1`, so that other web sites can't send them, and the field `key` with
+the `CA851A` password. After five wrong passwords they are refused for a minute. The page and the API use plain HTTP, so on a
+network you share with people you don't trust, passwords can be overheard.
 
 | Request | Fields | Action |
 |---|---|---|
 | `GET /api/wifi` | | WiFi status (never includes passwords) |
-| `GET /api/wifi/scan` | `start=1` starts a new search | Networks in range |
+| `POST /api/wifi/unlock` | | Only checks the password |
+| `POST /api/wifi/scan` | `start=1` starts a new search | Networks in range |
 | `POST /api/wifi/connect` | `ssid`, `pass` | Join a network and remember it if that works |
 | `POST /api/wifi/ap` | `pass` | Change the `CA851A` password |
 | `POST /api/factory-reset` | | Erase all stored settings and restart |
@@ -170,6 +181,18 @@ Based on Cambridge Audio's
   the document's example and the amp's replies. If mute works backwards on your amp, swap the values in
   `Azur851A::setMute()`.
 
+## Tests
+
+The tests run on a PC with simulated hardware: an amp, a WiFi radio and flash memory. They need Python and a C++ compiler (g++, clang++
+or the Visual Studio Build Tools):
+
+    python tests/run_tests.py
+
+To try the page without an ESP32 or amp (needs Node.js), run this and open <http://localhost:8851>. The settings password is
+`cambridge-audio`:
+
+    node tests/mock_server.js
+
 ## Files
 
 | File | Purpose |
@@ -180,4 +203,5 @@ Based on Cambridge Audio's
 | `VolumeControl.h/.cpp` | All volume changes: stepping, limit, checks on raw commands |
 | `webpage.h` | Web UI (HTML, CSS and JS stored in flash) |
 | `config.h` | Pins, hostname, setup network, LED, volume limit |
+| `tests/` | Tests that run on a PC, and a simulated amp to try the page |
 | `secrets.example.h` | Template for the optional `secrets.h` (OTA password, git-ignored) |

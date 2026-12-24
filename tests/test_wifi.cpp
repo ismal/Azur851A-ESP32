@@ -1,0 +1,88 @@
+// Tests WifiSetup against a simulated radio and flash.
+#include "testing.h"
+#include "WifiSetup.h"
+#include "config.h"
+
+void run(WifiSetup& w, int seconds) {
+  for (int i = 0; i < seconds * 100; i++) { fakeMs += 10; WiFi.tick(); w.loop(); }
+}
+bool says(WifiSetup& w, const char* text) { return w.stateJson().s.find(text) != std::string::npos; }
+void fresh() { WiFi = Radio(); WiFi.air["Home"] = "homepass1"; flash = Flash(); }
+// Starts without a network and joins Home; returns as soon as it is connected.
+void setUpHome(WifiSetup& w) {
+  w.begin(); run(w, 2); w.connectTo("Home", "homepass1");
+  for (int i = 0; i < 2000 && !w.connected(); i++) { fakeMs += 10; WiFi.tick(); w.loop(); }
+}
+
+void testFirstStart() {
+  fresh(); WifiSetup w; w.begin(); run(w, 2);
+  CHECK(w.apActive() && WiFi.ap && WiFi.apPassword == DEFAULT_AP_PASSWORD); CHECK(WiFi.begins == 0); CHECK(says(w, "\"apDefault\":true"));
+  WiFi.clients = 1;
+  CHECK(!w.connectTo("Home", "wrongpass1")); CHECK(w.connectTo("Home", "homepass1") != nullptr); run(w, 25);
+  CHECK(says(w, "\"trial\":\"failed\"") && says(w, "Check the password")); CHECK(!flash.data.count("net/sta")); CHECK(w.apActive());
+  w.connectTo("Nope", "whatever1"); run(w, 25); CHECK(says(w, "Network not found"));
+  CHECK(w.connectTo("Home", "short") != nullptr); CHECK(w.connectTo("", "homepass1") != nullptr); CHECK(w.setApPassword("short") != nullptr);
+  CHECK(!w.setApPassword("new-ap-pass")); run(w, 2); CHECK(WiFi.ap && WiFi.apPassword == "new-ap-pass");
+  CHECK(w.isApPassword("new-ap-pass") && !w.isApPassword(DEFAULT_AP_PASSWORD) && !w.isApPassword(""));
+}
+
+void testAccessPointAfterSetup() {
+  // It stays on for a minute, so that the page can show the new address
+  { fresh(); WifiSetup w; setUpHome(w); CHECK(w.connected() && w.apActive());
+    run(w, 55); CHECK(w.apActive()); run(w, 10); CHECK(!w.apActive() && w.connected()); }
+  // Changing its password in that minute doesn't cut the page off, or keep it on
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 5); w.setApPassword("new-ap-pass"); run(w, 5);
+    CHECK(w.apActive() && WiFi.apPassword == DEFAULT_AP_PASSWORD);
+    run(w, 60); CHECK(!w.apActive()); WiFi.air.clear(); run(w, 25); CHECK(w.apActive() && WiFi.apPassword == "new-ap-pass"); }
+  // It could not be started: keep trying
+  { fresh(); WiFi.apBroken = true; WifiSetup w; w.begin(); run(w, 12); CHECK(!w.apActive()); WiFi.apBroken = false; run(w, 6); CHECK(w.apActive()); }
+  { fresh(); WiFi.apBroken = true; WifiSetup w; setUpHome(w); WiFi.apBroken = false; run(w, 30); CHECK(w.connected() && !w.apActive()); }
+}
+
+void testRemembering() {
+  fresh(); { WifiSetup w; setUpHome(w); }
+  CHECK(flash.data["net/sta"] == std::string("\x04") + "Homehomepass1");
+  { WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WifiSetup w; w.begin(); CHECK(!w.apActive() && w.connecting()); run(w, 5); CHECK(w.connected()); }
+  // Switching to a network that doesn't work returns to the old one, also after a restart
+  { WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WifiSetup w; w.begin(); run(w, 5); w.connectTo("Nope", "whatever1"); run(w, 30);
+    CHECK(w.connected() && WiFi.joined == "Home"); CHECK(says(w, "\"trialSsid\":\"Nope\"")); }
+  // Saving fails: works for now, tells the user, and keeps what was saved before
+  { std::string before = flash.data["net/sta"]; WiFi = Radio(); WiFi.air["Home"] = "homepass1"; WiFi.air["Other"] = "otherpass"; WifiSetup w; w.begin(); run(w, 5);
+    flash.broken = true; w.connectTo("Other", "otherpass"); run(w, 5); CHECK(w.connected() && says(w, "could not be saved"));
+    CHECK(flash.data["net/sta"] == before); CHECK(w.setApPassword("new-ap-pass") != nullptr); CHECK(!w.forget()); flash.broken = false; }
+  // Damaged data counts as no network
+  for (std::string bad : { std::string("\x09Home"), std::string("\x00Home", 5), std::string(120, 'x'), std::string("\x04") }) {
+    fresh(); flash.data["net/sta"] = bad; WifiSetup w; w.begin(); CHECK(w.apActive()); }
+  // Open network, and a full-length name and password
+  { fresh(); WiFi.air["Open"] = ""; { WifiSetup w; w.begin(); w.connectTo("Open", ""); run(w, 10); CHECK(w.connected()); }
+    WiFi.disconnect(); WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected() && WiFi.joined == "Open"); }
+  { fresh(); std::string name(32, 'n'), key(64, 'a'); WiFi.air[name] = key; { WifiSetup w; w.begin(); CHECK(!w.connectTo(name, key)); run(w, 10); }
+    WiFi.disconnect(); WifiSetup w; w.begin(); run(w, 5); CHECK(w.connected()); }
+  { WifiSetup w; w.begin(); CHECK(w.forget()); CHECK(flash.data.empty()); }
+}
+
+void testReconnecting() {
+  fresh(); WifiSetup w; setUpHome(w); run(w, 65);
+  // The router restarts, which takes three minutes
+  WiFi.air.erase("Home"); run(w, 10); CHECK(w.reconnecting()); run(w, 20); CHECK(w.apActive()); run(w, 150);
+  WiFi.air["Home"] = "homepass1"; run(w, 60); CHECK(w.connected() && !w.apActive());
+  // Someone using the access point is not disturbed by new attempts
+  WiFi.air.erase("Home"); run(w, 30); WiFi.clients = 1; run(w, 25); int before = WiFi.begins; run(w, 120); CHECK(WiFi.begins == before);
+  // The clock wraps around
+  uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
+  WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;
+}
+
+void testNetworkNames() {
+  fresh(); WifiSetup w; w.begin(); WiFi.scan = 1;
+  WiFi.found = "a\"b\\c\x01\xc3\xa9"; CHECK(w.scanJson(false).s.find("\"s\":\"a\\\"b\\\\c\\u0001\xc3\xa9\"") != std::string::npos);
+}
+
+int main() {
+  testFirstStart();
+  testAccessPointAfterSetup();
+  testRemembering();
+  testReconnecting();
+  testNetworkNames();
+  return finish("WiFi setup");
+}

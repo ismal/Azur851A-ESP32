@@ -1,0 +1,30 @@
+#pragma once
+#include <map>
+#include "Arduino.h"
+
+#define HTTP_GET 1
+#define HTTP_POST 2
+typedef std::map<std::string, std::string> Fields;
+
+struct WebServer {
+  std::map<std::string, std::function<void()>> routes;
+  Fields args, headers;
+  std::string host;
+  int code = 0;
+  std::string text;
+  WebServer(int) {}
+  void on(const char* path, int method, std::function<void()> f) { routes[(method == HTTP_GET ? "GET " : "POST ") + std::string(path)] = f; }
+  void onNotFound(std::function<void()>) {}
+  void collectHeaders(const char**, size_t) {}
+  void begin() {}
+  void handleClient() {}
+  String hostHeader() { return host; }
+  bool hasHeader(const char* n) { return headers.count(n) && !headers[n].empty(); }
+  String header(const char* n) { return headers.count(n) ? headers[n] : ""; }
+  bool hasArg(const char* n) { return args.count(n) > 0; }
+  String arg(const char* n) { return args.count(n) ? args[n] : ""; }
+  void sendHeader(const char*, const char*) {}
+  void send(int c, const char*, const String& t) { code = c; text = t.s; }
+  void send(int c, const char*) { code = c; text = ""; }
+  void send_P(int c, const char*, const char* t) { code = c; text = t; }
+};

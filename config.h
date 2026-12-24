@@ -5,7 +5,8 @@
 // and whenever that network can't be reached, the ESP32 runs its own access
 // point with the UI at http://192.168.4.1
 #define AP_SSID             "CA851A"
-#define DEFAULT_AP_PASSWORD "cambridge-audio"   // 8-63 characters, can be changed in the web UI
+#define DEFAULT_AP_PASSWORD "cambridge-audio"   // 8-63 characters, can be changed in the web UI.
+                                                // Also protects the WiFi settings and factory reset there.
 
 // Optional: secrets.h (ignored by git) sets the password for over-the-air uploads.
 // Without one, uploads over WiFi are switched off.
