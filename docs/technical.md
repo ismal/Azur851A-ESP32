@@ -19,7 +19,8 @@ For setting it up and using it, see the [README](../README.md).
   report of it or a command is still on its way. The ESP32 can also be busy for some seconds, for example when a phone disappears
   while it is loading the page. It then does nothing, so the volume stays where it is, but the limit works later than usual.
 - **Unmuting** waits until a volume change that you asked for just before is confirmed. If that change fails while it is
-  waiting, the amp stays muted and you have to press Mute again.
+  waiting, the amp stays muted and you have to press Mute again. While **−** is held down, it waits until that is released.
+- **Muting** goes first: the volume is not raised while a command to mute is still waiting to be sent.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
   a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*. If that isn't answered either,
   the amp is probably at 0, and **+** sets it to 1. That can take a few taps.

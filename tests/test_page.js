@@ -205,6 +205,17 @@ const tests = {
     h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle(); p.$('mute').fire('click'); await drag(p);
     p.state.volTarget = -1; await p.run(1100); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('unmute was first', list(p) === 'inputup,mute0');
   },
+  async 'a refused mute cancels what would make it louder'() {
+    const list = p => p.commands.map(c => c.c + (c.v || '')).join();
+    const act = { up: p => { p.$('volUp').fire('pointerdown'); p.$('volUp').fire('pointerup'); }, down: p => { p.$('volDn').fire('pointerdown'); p.$('volDn').fire('pointerup'); },
+      drag: p => { p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 185); p.$('volS').fire('pointerup'); }, dragDown: p => { p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', -50); p.$('volS').fire('pointerup'); },
+      hold: async p => { p.$('volUp').fire('pointerdown'); await p.run(500); } };
+    for (const status of [503, 200]) for (const [what, sent] of [['up', 'volstep1'], ['drag', 'volume57'], ['hold', 'volup'], ['down', 'volstep-1'], ['dragDown', 'volume10']]) {
+      const h = heldBack(f => f.c === 'mute' ? [status, 'x'] : [200, 'OK']), p = new Page(h.answer); await p.run(2000);
+      p.$('mute').fire('click'); await p.settle(); await act[what](p); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); }
+      check(what + ' after ' + status, list(p) === 'mute1' + (status === 200 || sent.includes('-') || what === 'dragDown' ? ',' + sent : ''));
+    }
+  },
   async 'tone sliders only follow a deliberate drag'() {
     const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8 }); p.$('bassS').max = 30; await p.run(2000);
     const s = p.$('bassS'), finger = { pointerType: 'touch' }, move = (x, y) => s.fire('pointermove', { clientX: x, clientY: y, ...finger });

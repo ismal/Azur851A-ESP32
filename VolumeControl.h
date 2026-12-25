@@ -15,7 +15,8 @@
 //    for that, but answers Volume Stop with its level. If it doesn't, the volume is
 //    turned down a little, which is reported. Such an amp isn't asked again for 2 s.
 //  - Unmuting waits until a volume change that was asked for before it is confirmed, and
-//    is cancelled if that change doesn't happen.
+//    is cancelled if that change doesn't happen. It also waits for the end of a hold on "-".
+//  - The volume is not raised while a command to mute is still waiting to be sent.
 class VolumeControl {
 public:
   VolumeControl(Azur851A& amp, int limit) : amp_(amp), limit_(limit) {}
@@ -51,7 +52,7 @@ private:
   bool known(int& level) const;
   void sent(int level, int before);
   bool wanted() const { return wantSet_ || wantSteps_ || holdDirection_; }
-  bool settled() const { return !(wantSet_ || wantSteps_ || inFlight_ || limiting_); }
+  bool settled() const { return !(wantSet_ || wantSteps_ || inFlight_ || limiting_ || holdDirection_ < 0); }
   void drop();
   void failed();
   uint32_t replyTime(int from) const;
@@ -95,7 +96,8 @@ private:
 
   int holdDirection_ = 0;         // 0 = no hold
   int holdId_ = 0;
-  int endedId_ = 0;               // the last hold that was stopped
+  int endedIds_[4] = {};          // the last holds that were stopped, 0 = none
+  uint8_t ended_ = 0;             // where the next one goes
   int holdSteps_ = 0;
   uint32_t keepAliveMs_ = 0;
   uint32_t stepMs_ = 0;

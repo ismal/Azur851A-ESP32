@@ -32,7 +32,8 @@ void Azur851A::loop() {
     }
   }
 
-  emptyMs_ = millis();
+  // The first half of a message may be old already, if the ESP32 was busy after it came in.
+  if (rxLen_ == 0) emptyMs_ = millis();
 
   // Pace outgoing frames so the amp's parser is never flooded.
   if (txCount_ > 0 && !reserved_ && millis() - lastTxMs_ >= TX_GAP_MS) {

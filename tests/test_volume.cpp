@@ -467,6 +467,30 @@ void testSlowTaps() {
   { Rig r(96, 90); r.learn(); r.amp.mutedReplies = true; r.control.setFrom(90, 20); r.run(100); r.amp.mutedReplies = false; r.control.setFrom(20, 15); r.run(9000); CHECK(r.amp.volume == 15); }
 }
 
+// Findings of the sixth review
+void testSixthReview() {
+  // Asked to mute and then for louder, while other commands are waiting: it is never loud before it is muted
+  for (int queued : { 0, 1, 2, 5, 10 }) for (int kind = 0; kind < 3; kind++) { Rig r(96, 10); r.learn(); r.run(100); for (int i = 0; i < queued; i++) r.driver.inputUp();
+    r.control.setMute(true); r.run(5); if (kind == 0) r.control.setFrom(10, 55); else if (kind == 1) r.control.step(1); else r.control.holdStart(1, 1);
+    int loud = 0; for (int i = 0; i < 2000; i++) { r.run(1); r.control.holdKeepAlive(1); loud += !r.amp.muted && r.amp.volume > 10; } CHECK(loud == 0);
+    CHECK(kind == 0 ? r.amp.volume == 55 : kind == 1 ? r.amp.volume == 11 : r.amp.volume > 11); }
+  // Quieter doesn't wait for that
+  { Rig r(96, 50); r.learn(); r.run(100); for (int i = 0; i < 5; i++) r.driver.inputUp(); r.control.setMute(true); r.control.step(-1); r.run(60); CHECK(r.amp.volume == 49 && !r.amp.muted); r.run(500); CHECK(r.amp.muted); }
+  // Unmuted while - is held down: only after it was released, or when the phone is gone
+  for (int delay : { 0, 120 }) for (int age : { 0, 1000 }) for (bool gone : { false, true }) { Rig r(96, 50); r.learn(); r.control.setMute(true); r.run(100 + age); r.amp.replyDelay = delay;
+    r.control.holdStart(-1, 1); r.run(30); CHECK(r.control.setMute(false)); for (int i = 0; i < 8; i++) { r.run(150); r.control.holdKeepAlive(1); } CHECK(r.amp.muted); const int at = r.amp.volume; CHECK(at < 48);
+    if (!gone) r.control.holdEnd(1); r.run(3000); CHECK(!r.amp.muted); CHECK(r.amp.volume <= at); }
+  // Released before the first step, and muted again in the meantime
+  { Rig r(96, 50); r.learn(); r.control.setMute(true); r.run(1000); r.amp.replyDelay = 120; r.control.holdStart(-1, 1); r.control.setMute(false); r.run(20); r.control.holdEnd(1); r.run(60); CHECK(r.amp.muted); r.run(2000); CHECK(!r.amp.muted && r.amp.volume == 49); }
+  { Rig r(96, 50); r.learn(); r.control.setMute(true); r.run(100); r.control.holdStart(-1, 1); r.run(30); r.control.setMute(false); r.control.setMute(true); r.control.holdEnd(1); r.run(3000); CHECK(r.amp.muted); }
+  // Half a message from before the ESP32 was busy doesn't make the level new
+  { Rig r(96, 55); r.amp.lineSpeed = false; r.learn(); r.run(1000); r.amp.port.feed("#4,13,55"); r.amp.volume = 10; r.run(3000, true); r.driver.loop(); r.control.loop(); r.amp.port.feed("\r"); r.run(1);
+    r.amp.highest = 10; r.control.step(-1); r.run(3000); CHECK(r.amp.volume == 9 && r.amp.highest == 10); }
+  // Several holds were stopped before their start came in, on a bad connection
+  { Rig r; r.learn(); for (int id = 7; id < 11; id++) r.control.holdEnd(id); for (int id = 7; id < 11; id++) { r.control.holdStart(1, id); r.run(1000); } CHECK(r.amp.highest == 30);
+    r.control.holdStart(1, 11); r.run(400); r.control.holdEnd(11); r.run(500); CHECK(r.amp.volume > 30); }
+}
+
 // Whatever happens at the amp, to the cable and on the phones, the volume never jumps up.
 // Without faults, no command may be louder than the amp really is at that very moment (or a
 // few steps louder, when someone asks for louder). With faults, the amp may have
@@ -585,6 +609,7 @@ int main() {
   testFullReview();
   testBetweenCommands();
   testSlowTaps();
+  testSixthReview();
   testReplies();
   }
   testAnything();

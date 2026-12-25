@@ -258,9 +258,11 @@ function staysMuted(at){
     queue.splice(i,1)[0].done(false);toast('Not unmuted, because the volume change before it didn\u2019t work.');
   }
 }
-function dropQueued(...names){
-  for(let i=queue.length;i--;)if(names.includes(queue[i].c)){queue.splice(i,1)[0].done(false);staysMuted(i);}
+function dropWhere(test){
+  for(let i=queue.length;i--;)if(test(queue[i])){queue.splice(i,1)[0].done(false);staysMuted(i);}
 }
+const dropQueued=(...names)=>dropWhere(m=>names.includes(m.c));
+const louder=m=>m.c==='volup'||m.c==='volstep'&&m.p.v>0||m.c==='volume'&&m.p.v>m.p.was;
 async function pump(){
   sending=true;
   while(queue.length){
@@ -271,6 +273,7 @@ async function pump(){
       ok=r.ok;if(!ok)toast(r.text);
       // The rest of a refused drag assumes that this change was made: cancel it too.
       if(!ok&&m.c==='volume')dropQueued('volume');
+      if(!ok&&m.c==='mute'&&m.p.v===1)dropWhere(louder);  // it was meant to be muted by then
       if(!ok&&VOLUME.includes(m.c))staysMuted(0);
       if(ok&&m.c==='volstep'&&!queue.length)poll();  // a drag may follow: that starts from the new level
     }catch(e){

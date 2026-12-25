@@ -67,6 +67,11 @@ public:
   // As a command, 0 mutes and 1 unmutes. The amp reports it the other way round.
   static constexpr char MUTE_ON = '0', MUTE_OFF = '1';
   bool setMute(bool on);
+  bool muting() const {              // a command to mute is still waiting to be sent
+    const char mute[] = { '#', '1', ',', '1', '2', ',', MUTE_ON, '\0' };
+    for (uint8_t i = 0; i < txCount_; i++) if (txQueue_[(txHead_ + i) % TX_QUEUE_LEN] == mute) return true;
+    return false;
+  }
   bool setVolume(int level);         // 0..96
   // There is no volumeUp(): the amp would keep raising the volume until it gets
   // Volume Stop. See VolumeControl, which also enforces the volume limit.
@@ -132,7 +137,7 @@ private:
   char rxBuf_[RX_BUF_LEN];
   size_t rxLen_ = 0;
   uint32_t rxMs_ = 0;                // last character received
-  uint32_t emptyMs_ = 0;             // last time that all messages had been read
+  uint32_t emptyMs_ = 0;             // last time that there was nothing left to read, not even half a message
 
   String txQueue_[TX_QUEUE_LEN];
   bool txQuiet_[TX_QUEUE_LEN];       // keep it out of the log

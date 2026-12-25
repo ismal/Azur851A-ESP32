@@ -193,6 +193,7 @@ void VolumeControl::changeLoop() {
   }
 
   next = constrain(next, 0, limit_);
+  if (next > level && amp_.muting()) return;  // first mute, then louder
   if (next != level) {
     if (!amp_.setVolumeNow(next)) return;  // work it out again in the next loop
     sent(next, level);
@@ -240,7 +241,7 @@ void VolumeControl::step(int direction) {
 }
 
 void VolumeControl::holdStart(int direction, int id) {
-  if (id != 0 && id == endedId_) return;  // on a bad connection its stop can overtake it
+  for (int ended : endedIds_) if (id != 0 && id == ended) return;  // on a bad connection its stop can overtake it
   holdDirection_ = direction > 0 ? 1 : -1;
   holdId_ = id;
   holdSteps_ = 0;
@@ -255,7 +256,10 @@ void VolumeControl::holdKeepAlive(int id) {
 
 void VolumeControl::holdEnd(int id) {
   expire();  // it may be too late
-  if (id != 0) endedId_ = id;
+  if (id != 0) {
+    endedIds_[ended_] = id;
+    ended_ = (ended_ + 1) % 4;
+  }
   if (!holdDirection_ || (id != 0 && id != holdId_)) return;
   const int direction = holdDirection_;
   holdDirection_ = 0;
