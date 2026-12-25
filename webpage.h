@@ -305,6 +305,10 @@ $('bal').onclick=()=>{
 };
 [['inUp','inputup'],['inDn','inputdown']].forEach(([id,c])=>$(id).onclick=()=>pickInput(c,{}));
 
+// A key that is held down repeats. That would switch things on and off, and pile up volume
+// steps that keep going after it is released.
+document.addEventListener('keydown',e=>{if(e.repeat&&(e.key==='Enter'||e.key===' ')&&e.target.tagName==='BUTTON')e.preventDefault();});
+
 // Toggles
 // Remember what was asked for until the amp reports it, so that a quick second tap
 // switches back instead of asking for the same again. Until the amp has reported a
@@ -339,19 +343,20 @@ document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>{
 //   keysJump       Home and End go all the way
 // Returns a function that ends a drag, and tells if there was one.
 function dragSlider(id,shown,change,keysJump=false){
-  const s=$(id);let g=null,cur=+s.value,ended=0,rise=0,riseT=0,keyT=0;
+  const s=$(id);const down=new Set();let g=null,cur=+s.value,ended=0,rise=0,riseT=0,keyT=0;
   const latest=()=>{const v=shown();return v>=0&&!busy(id)?v:cur;};
   const set=v=>{
     v=Math.max(0,Math.min(+s.max,v));if(v===cur)return;
     const was=cur;cur=v;editing[id]=Date.now();change(v,was);
   };
   s.addEventListener('pointerdown',e=>{
-    if(g||!e.isPrimary||e.button||s.disabled)return;
-    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY,w:s.clientWidth};s.setPointerCapture(e.pointerId);
+    if(e.button)return;
+    down.add(e.pointerId);if(g||s.disabled)return;
+    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY,w:innerWidth};s.setPointerCapture(e.pointerId);
   });
   s.addEventListener('pointermove',e=>{
     if(!g||e.pointerId!==g.id)return;
-    if(s.clientWidth!==g.w)return end(e);  // the phone was rotated: the distance means nothing now
+    if(innerWidth!==g.w)return stop();  // the phone was rotated: the distance means nothing now
     if(g.from===undefined){
       // A finger first has to show that it isn't scrolling the page
       const dx=Math.abs(e.clientX-g.x),dy=Math.abs(e.clientY-g.y);
@@ -360,14 +365,17 @@ function dragSlider(id,shown,change,keysJump=false){
     }
     set(Math.round(g.from+(e.clientX-g.x)*s.max/(s.clientWidth-16)));s.value=cur;
   });
-  const end=e=>{if(g&&e.pointerId===g.id){g=null;ended=Date.now();s.value=cur;}};
+  const stop=()=>{g=null;ended=Date.now();s.value=cur;};
+  const end=e=>{if(down.delete(e.pointerId))ended=Date.now();if(g&&e.pointerId===g.id)stop();};
   ['pointerup','pointercancel','lostpointercapture'].forEach(n=>s.addEventListener(n,end));
-  // The browser's own idea of the position: overruled while touching, otherwise (keyboard,
+  // The browser's own idea of the position: overruled as long as a finger or mouse button is
+  // down, also after the drag was cancelled. Otherwise (keyboard,
   // screen reader) accepted in small steps only, and up by at most 30 for a key that is held.
   s.addEventListener('keydown',()=>keyT=Date.now());
   s.addEventListener('input',()=>{
-    if(!g&&!s.disabled&&Date.now()-ended>700){
-      cur=latest();if(Date.now()-riseT>400)rise=0;
+    if(!g)cur=latest();
+    if(!g&&!down.size&&!s.disabled&&Date.now()-ended>700){
+      if(Date.now()-riseT>400)rise=0;
       const up=s.value-cur;riseT=Date.now();
       if(keysJump&&Date.now()-keyT<200||Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
     }
@@ -393,13 +401,12 @@ const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
 
 // Volume buttons: tap = one step, hold = keep stepping. The ESP32 does the
 // stepping and stops when the keep-alives stop.
+let quieterT=0;  // when someone last pressed −
 function volButton(button,dir){
   const b=$(button),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0,id=0;
-  const atLimit=()=>{if(dir>0&&S.volTarget>=S.volLimit)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
+  const atLimit=()=>{if(dir<0)quieterT=Date.now();else if(S.volTarget>=S.volLimit&&Date.now()-quieterT>1500)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
   b.oncontextmenu=e=>e.preventDefault();
-  // Keyboard and screen reader: one step per press. A key that is held down repeats,
-  // which would pile up steps that keep going after it is released.
-  b.onkeydown=e=>{if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault();};
+  // Keyboard and screen reader: one step per press.
   b.onclick=e=>{
     if(e.detail&&window.PointerEvent||finger!==null||Date.now()-ended<700)return;  // a touch, already handled
     atLimit();editing.volS=0;post('volstep',{v:dir});
@@ -483,7 +490,7 @@ $('uF').onsubmit=async e=>{
   e.preventDefault();const key=$('uKey').value;
   if(await wPost('/api/wifi/unlock',{key})){wMsg('');wLock(key);$('uKey').value='';wPoll();}
 };
-const SOON=' switches off in a minute.';
+const SOON=[' switches off in a minute.',' still uses the old one until it switches off in a minute.'];
 function wRender(j){
   const first=W.ssid===undefined;W=j;
   document.querySelectorAll('.apn').forEach(e=>e.textContent=j.apSsid);
@@ -496,13 +503,13 @@ function wRender(j){
   $('wWarn').hidden=!j.apDefault||!j.ssid;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment. If it doesn\u2019t come back, join that network on this device and open http://'+j.host+'.local.');
-    else if(j.trial==='ok'&&j.connected&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+SOON:''),'good');
+    else if(j.trial==='ok'&&j.connected&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+SOON[0]:''),'good');
     else if(j.trial==='failed'&&!(first&&j.connected))wMsg(j.trialSsid+': '+j.trialError,'bad');
     else if(!j.trial&&wPrevTrial)wMsg('');  // connected before, but not any more
     if(j.trial==='ok')$('wPass').value='';
     wPrevTrial=j.trial;
   }
-  const m=$('wMsg');if(!j.ap&&m.textContent.endsWith(j.apSsid+SOON))m.textContent=m.textContent.slice(0,-(j.apSsid+SOON).length);
+  if(!j.ap)SOON.forEach(t=>{const m=$('wMsg');if(m.textContent.endsWith(j.apSsid+t))m.textContent=m.textContent.slice(0,-(j.apSsid+t).length);});
 }
 async function wPoll(){
   if(document.hidden)return;
@@ -544,7 +551,7 @@ $('wF').onsubmit=async e=>{
 $('apF').onsubmit=async e=>{
   e.preventDefault();unfocus();wPlace($('apF'));
   const key=$('apPass').value;
-  if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';await wPoll();wMsg('Password saved. '+(W.apOld?W.apSsid+' still uses the old one until it switches off in a minute.':'If this device is on '+W.apSsid+', rejoin with the new password.'),'good');}
+  if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';await wPoll();wMsg('Password saved. '+(W.apOld?W.apSsid+SOON[1]:'If this device is on '+W.apSsid+', rejoin with the new password.'),'good');}
 };
 $('fReset').onclick=async()=>{
   if(!confirm('Erase the WiFi network, the '+W.apSsid+' password and all input names?'))return;

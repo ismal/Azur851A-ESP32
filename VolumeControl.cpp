@@ -128,8 +128,9 @@ void VolumeControl::learnLoop() {
   } else if (since(learnMs_) > REPLY_MS) {  // no answer, give up
     // An amp that is at 0 can't go down, and may not say anything then. Going to 1 gets it
     // out of there. If it wasn't at 0 after all, that only makes it quieter. One that has
-    // answered Volume Stop before would have done so at 0 too: it is just not listening now.
-    const bool atZero = learn_ == LEARN_NUDGE && !answersStop_ && (nudgedFrom_ == 0 || ++nudgesMissed_ >= 2);
+    // answered Volume Stop before would do so at 0 too, so it is probably just not listening
+    // now. But that answer may have been a misunderstanding: after a few more tries, go to 1.
+    const bool atZero = learn_ == LEARN_NUDGE && (++nudgesMissed_ >= (answersStop_ ? 4 : 2) || (!answersStop_ && nudgedFrom_ == 0));
     const bool up = wantSteps_ > 0 || holdDirection_ > 0;
     learn_ = LEARN_NO;
     forget();
@@ -207,7 +208,8 @@ bool VolumeControl::set(int level) {
   // Doesn't depend on the current level, so it doesn't have to wait for anything.
   level = constrain(level, 0, limit_);
   int before;
-  if (!known(before)) before = -1;
+  if (inFlight_ && !elsewhere_) before = level == sent_ ? from_ : -1;  // somewhere on its way to another level
+  else if (!known(before)) before = -1;
   if (learn_ == LEARN_NUDGE) amp_.volumeStop();
   if (!amp_.setVolume(level)) return false;  // and leave everything else as it is
   drop();

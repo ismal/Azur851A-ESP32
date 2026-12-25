@@ -43,7 +43,7 @@ class Page {
     this.window = new Element();
     class FakeDate extends Date { static now() { return now(); } }
     this.context = vm.createContext({
-      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: { PointerEvent: old ? undefined : 1 },
+      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: { PointerEvent: old ? undefined : 1 }, innerWidth: 390,
       setTimeout: later(false), setInterval: later(true), clearTimeout: clear, clearInterval: clear,
       addEventListener: (n, f) => this.window.addEventListener(n, f),
       fetch: (url, options = {}) => new Promise((resolve, reject) => {
@@ -218,12 +218,28 @@ const tests = {
     s.value = 60; s.fire('input'); await p.run(100); check('no jump', !p.commands.length && s.value === '10');
     for (let i = 0; i < 60; i++) { s.value = +s.value + 1; s.fire('input'); await p.run(30); } check('held', Math.max(...p.sent('volume').map(c => +c.v)) === 40);
     await p.run(500); s.value = +s.value + 1; s.fire('input'); await p.run(50); check('pressed again', s.value !== '40' || p.sent('volume').length > 0);
-    let stopped = 0; const key = repeat => p.$('volUp').fire('keydown', { key: 'Enter', repeat, preventDefault() { stopped++; } }); key(false); key(true); check('buttons do not repeat', stopped === 1);
+    let stopped = 0; const key = repeat => p.document.fire('keydown', { target: { tagName: 'BUTTON' }, key: 'Enter', repeat, preventDefault() { stopped++; } }); key(false); key(true); check('buttons do not repeat', stopped === 1);
   },
   async 'rotating the phone ends a drag'() {
     const p = new Page(); await p.run(2000); const s = p.$('volS'); s.fire('pointerdown', { clientX: 100 }); p.drag('volS', 110); await p.settle(); const n = p.sent('volume').length;
-    s.clientWidth = 700; p.drag('volS', 420); p.drag('volS', 430); await p.run(100); check('nothing after it', n === 1 && p.sent('volume').length === 1);
+    p.context.innerWidth = 844; p.drag('volS', 420); p.drag('volS', 430); await p.run(100); check('nothing after it', n === 1 && p.sent('volume').length === 1);
+    await p.run(1000); for (let v = 52; v < 60; v++) { s.value = v; s.fire('input'); } await p.run(100); check('nor later', p.sent('volume').length === 1); s.fire('pointerup');
     s.fire('pointerdown', { clientX: 100 }); p.drag('volS', 90); await p.run(100); check('a new drag works', p.sent('volume').length === 2);
+  },
+  async 'a cancelled drag does not start again under the finger'() {
+    for (const why of ['refused', 'unknown']) {
+      const p = new Page((url, f) => why === 'refused' && f.c === 'volume' && f.v === '48' ? [409, 'changed'] : null); await p.run(2000); const s = p.$('volS');
+      s.fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.settle(); if (why === 'refused') p.drag('volS', 140); else p.state.volTarget = -1;
+      await p.run(1500); p.state.volume = p.state.volTarget = 45; await p.run(1500); const n = p.sent('volume').length;
+      for (let v = 47; v < 60; v++) { s.value = v; s.fire('input'); await p.run(50); } check(why, p.sent('volume').length === n); check(why + ', shows the level', s.value === '45');
+      s.fire('pointerup'); s.value = 47; s.fire('input'); await p.run(1000); check(why + ', let go', p.sent('volume').length === n);
+      s.fire('keydown', { key: 'ArrowUp' }); s.value = 46; s.fire('input'); await p.run(100); check(why + ', keys work', p.sent('volume').length === n + 1);
+      s.fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.run(100); check(why + ', a new drag works', p.sent('volume').length === n + 2);
+    }
+  },
+  async 'a tap on the slider with a second finger does nothing'() {
+    const p = new Page(); await p.run(2000); const s = p.$('volS'), finger = { isPrimary: false, pointerId: 7, pointerType: 'touch' };
+    s.fire('pointerdown', { clientX: 180, ...finger }); s.value = 58; s.fire('input'); s.fire('pointerup', finger); s.value = 58; s.fire('input'); await p.run(100); check('tap', !p.sent('volume').length);
   },
   async 'Home and End work for the tone, not for the volume'() {
     const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8, volume: 30, volTarget: 30 }); p.$('bassS').max = 30; await p.run(2000);
@@ -235,13 +251,15 @@ const tests = {
   },
   async 'says that the limit is reached'() {
     const p = new Page(); Object.assign(p.state, { volume: 59, volTarget: 59 }); await p.run(2000); const tap = b => { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); };
-    tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); await p.run(1500); tap('volUp'); check('says so', p.$('toast').textContent.includes('60'));
+    tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); tap('volUp'); check('not right after minus', !p.$('toast').textContent); await p.run(2500); tap('volUp'); check('says so', p.$('toast').textContent.includes('60'));
   },
   async 'WiFi setup tells what to do next, and nothing that is no longer true'() {
     const p = new Page(); Object.assign(p.wifi, { ssid: '', connected: false, ap: true, apDefault: true }); p.$('wifiC').open = true; await p.run(2500); check('no warning yet', p.$('wWarn').hidden);
     Object.assign(p.wifi, { trial: 'running', trialSsid: 'Home' }); await p.run(2500); check('advice', p.$('wMsg').textContent.includes('open http://azur851a.local'));
     Object.assign(p.wifi, { trial: 'ok', connected: true, ssid: 'Home' }); await p.run(2500); check('soon', p.$('wMsg').textContent.endsWith('CA851A switches off in a minute.')); check('warning', !p.$('wWarn').hidden);
-    p.wifi.ap = false; await p.run(2500); check('done', p.$('wMsg').textContent.startsWith('Connected to Home') && !p.$('wMsg').textContent.includes('minute'));
+    Object.assign(p.wifi, { apOld: true }); p.$('apPass').value = 'newpass123'; p.$('apF').fire('submit'); await p.run(1000); check('old password', p.$('wMsg').textContent.endsWith('in a minute.') && p.$('wMsg').textContent.startsWith('Password saved'));
+    p.wifi.ap = false; await p.run(2500); check('old password gone', p.$('wMsg').textContent.startsWith('Password saved') && !p.$('wMsg').textContent.includes('minute'));
+    p.wifi.ap = true; p.wifi.apOld = false; p.wifi.trial = 'running'; await p.run(2500); p.wifi.trial = 'ok'; await p.run(2500); p.wifi.ap = false; await p.run(2500); check('done', p.$('wMsg').textContent.startsWith('Connected to Home') && !p.$('wMsg').textContent.includes('minute'));
   },
   async 'a drag that is cut off says so'() {
     let lost = false; const p = new Page(url => lost && url.startsWith('/api/state') ? Promise.reject(new Error()) : null); await p.run(2000);

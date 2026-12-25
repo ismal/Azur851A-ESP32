@@ -105,6 +105,9 @@ void testReconnecting() {
   // A wrong network chosen within a minute after the setup: straight back to the one that works
   { fresh(); WifiSetup w; setUpHome(w); run(w, 5); CHECK(w.apActive()); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(w.connected() && WiFi.joined == "Home"); }
   { fresh(); WifiSetup w; WiFi.clients = 1; setUpHome(w); run(w, 5); w.pageUsed(); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(!w.connected() && w.apActive()); }  // but not under the hands of someone on the access point
+  // The phone drops off while a wrong password is tried: the access point stays long enough to see what went wrong
+  { fresh(); WifiSetup w; WiFi.clients = 1; setUpHome(w); run(w, 5); w.pageUsed(); w.connectTo("Nope", "whatever1"); run(w, 15); WiFi.clients = 0; run(w, 15);
+    CHECK(w.connected() && w.apActive()); WiFi.clients = 1; run(w, 20); CHECK(w.apActive()); run(w, 60); CHECK(!w.apActive()); }
   // The clock wraps around
   uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
   WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;

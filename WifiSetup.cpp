@@ -144,6 +144,8 @@ void WifiSetup::onJoined() {
     trial_ = TRIAL_OK;
     unsaved_ = !saveNetwork();
     stopApLater();
+  } else if (trial_ == TRIAL_FAILED) {
+    stopApLater();  // leave some time to read why it failed
   } else {
     stopAp();
   }

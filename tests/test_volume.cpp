@@ -373,14 +373,24 @@ void testSlowTaps() {
   for (int kind = 0; kind < 4; kind++) for (int direction : { -1, 1 }) for (int ms = 10; ms < 1500; ms += 30) {
     Rig r; r.learn(); r.run(3000); r.amp.replyDelay = kind * 50; if (kind == 3) { r.amp.replyDelay = 0; r.amp.stopReplies = false; }
     r.control.holdStart(direction, 5); for (int i = 1; i <= ms; i++) { r.run(1); if (i % 250 == 0) r.control.holdKeepAlive(5); }
+    int sets = 0; for (auto& f : r.amp.got) sets += f.rfind("#1,13,", 0) == 0;
     const int at = r.amp.volume; r.control.holdEnd(5); r.run(4000); const int moved = (r.amp.volume - 30) * direction;
-    CHECK(moved >= 1 && moved <= ms / 150 + 2); CHECK(abs(r.amp.volume - at) <= 2); }
+    CHECK(moved >= 1 && moved <= ms / 150 + 2); CHECK(abs(r.amp.volume - at) <= 2);
+    if (sets) CHECK(r.amp.volume == at); }  // a hold that has started stops where it is
   // Not for the hold of another phone, nor when the stop comes much too late
   { Rig r; r.learn(); r.run(3000); r.amp.replyDelay = 100; r.control.holdStart(1, 5); r.run(20); r.control.holdEnd(6); r.run(20); CHECK(r.amp.volume == 30); }
   { Rig r; r.amp.stopReplies = false; r.control.holdStart(1, 5); r.run(1000, true); r.control.holdEnd(5); r.run(3000); CHECK(r.amp.volume == 30); }
   // The amp ignores commands for a while, for example when it starts: + must not end up at 1
   for (int gap : { 400, 1000, 1500, 2500 }) { Rig r; r.control.step(1); r.run(5000); const int at = r.amp.volume; r.amp.deaf = true; int lowest = at;
     for (int ms = 0; ms < 9000; ms++) { if (ms == 4000) r.amp.deaf = false; if (ms % gap == 0) r.control.step(1); r.run(1); lowest = std::min(lowest, r.amp.volume); } CHECK(lowest >= at - 1); CHECK(r.amp.volume > at); }
+  // An amp that says nothing at 0, but once seemed to answer Volume Stop: + must get it out of there
+  { Rig r(96, 5); r.amp.instantDown = true; r.amp.stopReplies = false; r.amp.silentAtZero = true; r.control.step(-1); r.run(20); r.amp.say("#4,16,%02d\r", 5); r.run(6000); r.amp.volume = 0; r.run(60000);
+    for (int i = 0; i < 7; i++) { r.control.step(1); r.run(5000); } CHECK(r.amp.volume >= 1 && r.amp.volume <= 6); }
+  // A second large change while the first is under way, on an amp that moves slowly and only reports the end
+  { Rig r(96, 10); r.learn(); r.amp.msPerStep = 40; r.amp.passing = false; r.control.set(90); r.run(3000); r.amp.highest = 10; r.control.set(10); r.control.setMute(false); r.run(1600);
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); r.run(6000); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 1); CHECK(r.amp.volume == 10); r.control.step(1); r.run(3000); CHECK(r.amp.volume == 11); }
+  // The same level twice, from an amp that says nothing when it is already there: a tap doesn't have to wait long
+  { Rig r; r.learn(); r.amp.mutedReplies = true; r.control.set(30); r.run(100); r.control.set(30); r.run(100); r.amp.mutedReplies = false; r.control.step(1); r.run(2500); CHECK(r.amp.volume == 31); }
   // Someone turns it up while a change is not confirmed: the limit doesn't wait for that change
   for (int perStep : { 0, 40 }) { Rig r(60, 10); r.learn(); r.amp.msPerStep = perStep; if (!perStep) r.amp.losesFrames = 1; r.control.set(50); r.run(100); r.amp.turnKnob(90); r.run(perStep ? 3300 : 2000); CHECK(r.amp.volume <= 60); }
   // The reply to a large change is lost: "quieter" is still done, also as the rest of a drag

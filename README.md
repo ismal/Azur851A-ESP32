@@ -77,8 +77,8 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
    public, and this password also protects the WiFi settings and the factory reset.
 
 If your network can't be reached for about 20 seconds, `CA851A` comes back so you can still control the amp or choose
-another network. The ESP32 keeps trying your network every 30 seconds, except while someone on `CA851A` is using the page. A device
-that is only joined to it counts for 5 minutes.
+another network. The ESP32 keeps trying your network, with a pause of 30 seconds, except while someone on `CA851A` is using the page.
+The first device that joins `CA851A` also gets 5 minutes to open the page.
 
 **Factory reset** erases the WiFi network, the `CA851A` password, the input names and the balanced choice stored in the ESP32. Use the button in
 the WiFi section or, if you can't get in or forgot the password, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
@@ -137,7 +137,7 @@ because anyone on your network could replace the firmware.
   waiting, the amp stays muted and you have to press Mute again.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
   a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*. If that isn't answered either,
-  the amp is probably at 0, and **+** sets it to 1, sometimes only at the second tap.
+  the amp is probably at 0, and **+** sets it to 1. That can take a few taps.
 - **Sliders** follow the distance you drag. Touching the track or scrolling the page over them does nothing.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
   so selecting the input again keeps it, from any phone.
