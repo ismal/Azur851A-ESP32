@@ -218,6 +218,7 @@ bool trustedRequest() {
 
 void handleRoot() {
   if (!trustedRequest()) return;
+  server.sendHeader("X-Frame-Options", "DENY");  // no clicks through an invisible frame on another web site
   server.send_P(200, "text/html", INDEX_HTML);
 }
 

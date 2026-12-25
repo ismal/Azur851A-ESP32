@@ -118,6 +118,7 @@ void WifiSetup::stopAp() {
   if (!apOn_) return;
   WiFi.softAPdisconnect(true);
   apOn_ = false;
+  stations_ = 0;
   Serial.println("Access point stopped");
 }
 
@@ -163,7 +164,7 @@ void WifiSetup::onAttemptFailed() {
     trial_ = TRIAL_FAILED;
     trialError_ = notFound ? "Network not found. It must be a 2.4 GHz network in range."
                            : "Could not join. Check the password. The network must use WPA2 or newer.";
-    if (ssid_.length() && !apOn_) {  // go back to the network that worked before
+    if (ssid_.length() && (!apOn_ || !apInUse())) {  // go back to the network that worked before
       startAttempt(ssid_, password_);
       return;
     }
@@ -178,7 +179,7 @@ bool WifiSetup::apInUse() {
   if (millis() - stationsMs_ >= 1000) {
     stationsMs_ = millis();
     const int n = WiFi.softAPgetStationNum();
-    if (n > stations_) usedMs_ = millis();  // someone who may be about to open the page
+    if (n > 0 && stations_ == 0) usedMs_ = millis();  // someone who may be about to open the page
     stations_ = n;
   }
   return stations_ > 0 && millis() - usedMs_ < AP_IDLE_MS;

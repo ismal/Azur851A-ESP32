@@ -33,7 +33,7 @@ class Element {
 
 // One open page. answer(url, fields) returns [status, text], or a promise of it.
 class Page {
-  constructor(answer) {
+  constructor(answer, old = false) {  // old: a browser without pointer events
     this.now = 1e9; this.timers = []; this.commands = []; this.timerId = 0; this.elements = {}; this.wifi = { ssid: 'Home', apSsid: 'CA851A', connected: true, ap: false, trial: '', trialError: '', ip: '1.2.3.4', host: 'azur851a' };
     this.state = { volume: 50, volTarget: 50, volLimit: 60, ramp: 0, power: 1, mute: 0, tape: 0, direct: 0, input: 1, names: [], rxAge: 1, seq: 0, log: [], error: 0 };
     const page = this, now = () => this.now, later = repeat => (f, ms = 0) => { this.timers.push({ id: ++this.timerId, at: this.now + ms, f, repeat: repeat && ms }); return this.timerId; };
@@ -43,7 +43,7 @@ class Page {
     this.window = new Element();
     class FakeDate extends Date { static now() { return now(); } }
     this.context = vm.createContext({
-      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: {},
+      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: { PointerEvent: old ? undefined : 1 },
       setTimeout: later(false), setInterval: later(true), clearTimeout: clear, clearInterval: clear,
       addEventListener: (n, f) => this.window.addEventListener(n, f),
       fetch: (url, options = {}) => new Promise((resolve, reject) => {
@@ -124,7 +124,7 @@ const tests = {
   async 'a hold that was released before it was sent never starts'() {
     const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000);
     p.$('mute').fire('click'); await p.settle(); p.$('volUp').fire('pointerdown'); await p.run(500); p.$('volUp').fire('pointerup');
-    release(); await p.run(500); check('not sent', !p.sent('volup').length);
+    release(); await p.settle(); release(); await p.run(500); check('not sent', !p.sent('volup').length); check('one step instead', p.sent('volstep').map(c => c.v).join() === '1');
   },
   async 'a tap is one step, and leaving the page ends a hold'() {
     const p = new Page(); await p.run(2000);
@@ -198,7 +198,9 @@ const tests = {
     }
     // A hold that was released too early to start
     h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle();
-    p.$('volDn').fire('pointerdown'); await p.run(500); p.$('mute').fire('click'); p.$('volDn').fire('pointerup'); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('hold', list(p) === 'inputup');
+    p.$('volDn').fire('pointerdown'); await p.run(500); p.$('mute').fire('click'); p.$('volDn').fire('pointerup'); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('hold', list(p) === 'inputup,volstep-1,mute0');
+    h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle();
+    p.$('volDn').fire('pointerdown'); await p.run(500); p.$('mute').fire('click'); p.$('volDn').fire('pointercancel'); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('cancelled hold', list(p) === 'inputup');
     // Not when there was nothing before it
     h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle(); p.$('mute').fire('click'); await drag(p);
     p.state.volTarget = -1; await p.run(1100); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('unmute was first', list(p) === 'inputup,mute0');
@@ -217,6 +219,29 @@ const tests = {
     for (let i = 0; i < 60; i++) { s.value = +s.value + 1; s.fire('input'); await p.run(30); } check('held', Math.max(...p.sent('volume').map(c => +c.v)) === 40);
     await p.run(500); s.value = +s.value + 1; s.fire('input'); await p.run(50); check('pressed again', s.value !== '40' || p.sent('volume').length > 0);
     let stopped = 0; const key = repeat => p.$('volUp').fire('keydown', { key: 'Enter', repeat, preventDefault() { stopped++; } }); key(false); key(true); check('buttons do not repeat', stopped === 1);
+  },
+  async 'rotating the phone ends a drag'() {
+    const p = new Page(); await p.run(2000); const s = p.$('volS'); s.fire('pointerdown', { clientX: 100 }); p.drag('volS', 110); await p.settle(); const n = p.sent('volume').length;
+    s.clientWidth = 700; p.drag('volS', 420); p.drag('volS', 430); await p.run(100); check('nothing after it', n === 1 && p.sent('volume').length === 1);
+    s.fire('pointerdown', { clientX: 100 }); p.drag('volS', 90); await p.run(100); check('a new drag works', p.sent('volume').length === 2);
+  },
+  async 'Home and End work for the tone, not for the volume'() {
+    const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8, volume: 30, volTarget: 30 }); p.$('bassS').max = 30; await p.run(2000);
+    for (const [id, v] of [['bassS', 0], ['volS', 0]]) { const s = p.$(id); s.fire('keydown', { key: 'Home' }); s.value = v; s.fire('input'); await p.run(100); }
+    check('bass', p.sent('bass').map(c => c.v).join() === '0'); check('volume', !p.sent('volume').length);
+  },
+  async 'a browser without pointer events can use the buttons'() {
+    const p = new Page(null, true); await p.run(2000); p.$('volUp').fire('click'); p.$('volDn').fire('click'); await p.run(100); check('both', p.sent('volstep').map(c => c.v).join() === '1,-1');
+  },
+  async 'says that the limit is reached'() {
+    const p = new Page(); Object.assign(p.state, { volume: 59, volTarget: 59 }); await p.run(2000); const tap = b => { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); };
+    tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); await p.run(1500); tap('volUp'); check('says so', p.$('toast').textContent.includes('60'));
+  },
+  async 'WiFi setup tells what to do next, and nothing that is no longer true'() {
+    const p = new Page(); Object.assign(p.wifi, { ssid: '', connected: false, ap: true, apDefault: true }); p.$('wifiC').open = true; await p.run(2500); check('no warning yet', p.$('wWarn').hidden);
+    Object.assign(p.wifi, { trial: 'running', trialSsid: 'Home' }); await p.run(2500); check('advice', p.$('wMsg').textContent.includes('open http://azur851a.local'));
+    Object.assign(p.wifi, { trial: 'ok', connected: true, ssid: 'Home' }); await p.run(2500); check('soon', p.$('wMsg').textContent.endsWith('CA851A switches off in a minute.')); check('warning', !p.$('wWarn').hidden);
+    p.wifi.ap = false; await p.run(2500); check('done', p.$('wMsg').textContent.startsWith('Connected to Home') && !p.$('wMsg').textContent.includes('minute'));
   },
   async 'a drag that is cut off says so'() {
     let lost = false; const p = new Page(url => lost && url.startsWith('/api/state') ? Promise.reject(new Error()) : null); await p.run(2000);

@@ -19,7 +19,7 @@ void run(int ms) { for (int i = 0; i < ms; i++) { fakeMs++; WiFi.tick(); loop();
 
 int sender = 1;  // which device sends the requests
 int request(const char* route, Fields args, Fields headers = {}, const char* host = "azur851a.local") {
-  server.args = args; server.headers = headers; server.host = host; server.sender.ip.id = sender; server.code = 0; server.text = "";
+  server.args = args; server.headers = headers; server.host = host; server.sender.ip.id = sender; server.code = 0; server.text = ""; server.replyHeaders.clear();
   server.routes.at(route)();
   return server.code;
 }
@@ -45,6 +45,7 @@ void testWhoMayAsk() {
 }
 
 void testValues() {
+  CHECK(request("GET /", {}) == 200); CHECK(server.replyHeaders["X-Frame-Options"] == "DENY");
   sent.clear();
   for (const char* c : { "power", "mute", "volume", "volstep", "balance", "bass", "treble", "input", "tape", "lcd", "speakers", "direct" }) {
     CHECK(command({ { "c", c } }) == 400);

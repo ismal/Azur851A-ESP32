@@ -52,6 +52,7 @@ void VolumeControl::handleReport(int level) {
 // How long the amp may take to go from this level to the one that was sent. Asking for the
 // level too early would stop it half way, because that is done with a Volume Stop.
 uint32_t VolumeControl::replyTime(int from) const {
+  if (elsewhere_) return REPLY_MS;  // it won't get there any more
   const int steps = from < 0 ? (sent_ > 48 ? sent_ : 96 - sent_) : abs(sent_ - from);
   return REPLY_MS + steps * REPLY_STEP_MS;
 }
@@ -126,14 +127,16 @@ void VolumeControl::learnLoop() {
     stoppedAgain_ = amp_.volumeStopNow();
   } else if (since(learnMs_) > REPLY_MS) {  // no answer, give up
     // An amp that is at 0 can't go down, and may not say anything then. Going to 1 gets it
-    // out of there. If it wasn't at 0 after all, that only makes it quieter.
-    const bool atZero = learn_ == LEARN_NUDGE && (nudgedFrom_ == 0 || ++nudgesMissed_ >= 2);
+    // out of there. If it wasn't at 0 after all, that only makes it quieter. One that has
+    // answered Volume Stop before would have done so at 0 too: it is just not listening now.
+    const bool atZero = learn_ == LEARN_NUDGE && !answersStop_ && (nudgedFrom_ == 0 || ++nudgesMissed_ >= 2);
     const bool up = wantSteps_ > 0 || holdDirection_ > 0;
     learn_ = LEARN_NO;
     forget();
     drop();
     failed();
-    if (!atZero || !up || !set(1)) amp_.volumeStop();
+    if (atZero && up && set(1)) from_ = 1;  // don't wait long for the answer
+    else amp_.volumeStop();
   }
 }
 
@@ -183,7 +186,7 @@ void VolumeControl::changeLoop() {
     }
     next = want_;
   } else {
-    next = level + holdDirection_;
+    next = base + holdDirection_;
   }
 
   next = constrain(next, 0, limit_);
@@ -246,11 +249,19 @@ void VolumeControl::holdKeepAlive(int id) {
 }
 
 void VolumeControl::holdEnd(int id) {
-  if (id == 0 || id == holdId_) holdDirection_ = 0;
+  expire();  // it may be too late
+  if (!holdDirection_ || (id != 0 && id != holdId_)) return;
+  const int direction = holdDirection_;
+  holdDirection_ = 0;
+  // Released while the level was still being found out: that was a slow tap.
+  if (holdSteps_ == 0) step(direction);
 }
 
 void VolumeControl::expire() {
   if (since(keepAliveMs_) > KEEPALIVE_MS || (holdDirection_ > 0 && holdSteps_ >= MAX_HOLD_UP_STEPS)) holdDirection_ = 0;
+  // Waiting for a large change to be confirmed can take longer. Then don't forget that
+  // someone asked for quieter.
+  if (inFlight_ && (wantSteps_ < 0 || (wantSet_ && want_ < was_))) wantMs_ = millis();
   if ((wantSet_ || wantSteps_) && since(wantMs_) > WANT_MS) {
     wantSet_ = false;
     wantSteps_ = 0;

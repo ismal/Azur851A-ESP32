@@ -96,6 +96,15 @@ void testReconnecting() {
     WiFi.air["Home"] = "homepass1"; const int before = WiFi.begins; for (int i = 0; i < 280; i++) { run(w, 1); if (using_) w.pageUsed(); } CHECK(WiFi.begins == before);
     for (int i = 0; i < 120; i++) { run(w, 1); if (using_) w.pageUsed(); } CHECK(w.connected() == !using_);
     WiFi.clients = 0; run(w, 60); CHECK(w.connected()); }
+  // Two phones, one of which leaves and comes back all the time
+  { fresh(); { WifiSetup w; setUpHome(w); } WiFi = Radio(); WifiSetup w; w.begin(); run(w, 25); WiFi.clients = 1; run(w, 5); WiFi.air["Home"] = "homepass1";
+    for (int s = 0; s < 500; s++) { WiFi.clients = s % 120 < 100 ? 2 : 1; run(w, 1); } CHECK(w.connected()); }
+  // Someone who just joined the access point is left alone, also when a phone was on it in an earlier outage
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 70); WiFi.air.clear(); run(w, 25); WiFi.clients = 1; run(w, 290); WiFi.air["Home"] = "homepass1"; run(w, 100); CHECK(w.connected());
+    WiFi.clients = 0; WiFi.air.clear(); run(w, 22); CHECK(w.apActive()); WiFi.clients = 1; const int before = WiFi.begins; run(w, 100); CHECK(WiFi.begins == before); }
+  // A wrong network chosen within a minute after the setup: straight back to the one that works
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 5); CHECK(w.apActive()); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(w.connected() && WiFi.joined == "Home"); }
+  { fresh(); WifiSetup w; WiFi.clients = 1; setUpHome(w); run(w, 5); w.pageUsed(); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(!w.connected() && w.apActive()); }  // but not under the hands of someone on the access point
   // The clock wraps around
   uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
   WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;

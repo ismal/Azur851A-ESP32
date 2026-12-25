@@ -31,7 +31,8 @@ public:
   // phones apart: only the phone that started the last one can keep it going.
   void holdStart(int direction, int id = 0);
   void holdKeepAlive(int id = 0);
-  void holdEnd(int id = 0);   // 0 = whoever started it
+  // If it didn't get to a step yet, it counts as a tap. id 0 = whoever started it.
+  void holdEnd(int id = 0);
 
   // Unmuting waits for volume changes that are on their way. If they fail, the amp stays muted.
   bool setMute(bool on);      // false = refused, too many commands are waiting

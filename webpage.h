@@ -39,6 +39,7 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
 .vol.up::after{content:"\25B2"}
 .vol.down::after{content:"\25BC"}
 #volB{grid-column:1/-1;display:flex;gap:8px}
+#toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 @media(min-width:600px){
   #bar>div{grid-template-columns:4.6rem 1fr 19rem;gap:16px}
   #volB{grid-column:auto}
@@ -47,7 +48,8 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
   #toast{bottom:calc(92px + env(safe-area-inset-bottom))}
 }
 /* Don't cover the field being typed in when the phone's keyboard is open */
-@media(pointer:coarse){body:has(input[type=text]:focus,input[type=password]:focus) #bar{display:none}}
+@media(pointer:coarse){body:has(input[type=text]:focus,input[type=password]:focus) #bar{display:none}
+  body:has(input[type=text]:focus,input[type=password]:focus) #toast{top:calc(12px + env(safe-area-inset-top));bottom:auto}}
 input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-action:pan-y}
 #bar button{touch-action:none}  /* a finger may move a little during a tap or hold */
 .slider{display:grid;grid-template-columns:62px 1fr 34px 52px;gap:8px;align-items:center;margin:6px 0}
@@ -62,7 +64,6 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-
 .standby .ctl{opacity:.7}
 /* WiFi stays readable: during setup the phone often drops off for a moment */
 .offline main>:not(header,#wifiC),.offline #power,.offline #bar>div{opacity:.4;filter:grayscale(1)}
-#toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 #toast:empty{display:none}
 #wList .active .hint{color:inherit}
 #err{display:none;background:#3a1715;border-color:var(--warn)}
@@ -76,7 +77,7 @@ details[open]>summary::after{transform:rotate(-135deg)}
 details.card{margin-top:0;padding:4px 14px}
 details.card[open]{padding-bottom:14px}
 details.card>summary{color:var(--fg);min-height:48px}
-.names{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;margin-top:10px}
+.names{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 10px;align-items:center;margin-top:10px}
 .names .row{flex-wrap:nowrap}
 input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:11px;min-height:48px;font-size:1rem;min-width:0;flex:1}
 #log{background:#0b0c0e;border-radius:8px;padding:8px;height:170px;overflow:auto;font:12px ui-monospace,Consolas,monospace;white-space:pre}
@@ -88,7 +89,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 #wifiC form label.check{display:flex;align-items:center;gap:10px;min-height:44px}
 .check input{width:22px;height:22px;margin:0;accent-color:var(--acc)}
 #wifiC p{margin:10px 0}
-#wList{display:grid;gap:6px;margin-top:10px}
+#wList{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:10px}
 #wList button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
 #wList span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wMsg{margin-top:10px}
@@ -130,14 +131,14 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
   </div>
 </details>
 
-<details class="card"><summary>Input names</summary><div class="names" id="names"></div></details>
+<details class="card"><summary>Input names</summary><span class="hint">At most 8 plain letters, digits or signs, without , and #</span><div class="names" id="names"></div></details>
 
 <details class="card" id="wifiC"><summary>WiFi</summary>
   <div class="info" id="wInfo"></div>
   <div id="wMsg" role="status"></div>
   <p class="warn" id="wLost" hidden>This network could not be saved, so the ESP32 will forget it at the next restart. Try connecting to it again.</p>
   <form id="uF">
-    <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocomplete="current-password" required></label>
+    <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password" required></label>
     <span class="hint">Needed to change these settings. It is the password you join <span class="apn"></span> with.</span>
     <label class="check"><input type="checkbox" data-show="uKey">Show password</label>
     <button>Unlock settings</button>
@@ -149,7 +150,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
     <div id="wList"></div>
     <form id="wF">
       <label>Network name<input type="text" id="wSsid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
-      <label>Password<input type="password" id="wPass" maxlength="64" autocomplete="off" placeholder="Leave empty for an open network"></label>
+      <label>Password<input type="password" id="wPass" maxlength="64" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="Leave empty for an open network"></label>
       <label class="check"><input type="checkbox" data-show="wPass">Show password</label>
       <button id="wGo">Connect</button>
     </form>
@@ -157,7 +158,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
   <details><summary><span>Change <span class="apn"></span> password</span></summary>
     <p class="hint">For the ESP32's own network, which opens when your WiFi can't be reached. It also protects these settings. Devices using that network must rejoin with the new password.</p>
     <form id="apF">
-      <label>New password<input type="password" id="apPass" minlength="8" maxlength="63" autocomplete="new-password" required></label>
+      <label>New password<input type="password" id="apPass" minlength="8" maxlength="63" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="new-password" required></label>
       <label class="check"><input type="checkbox" data-show="apPass">Show password</label>
       <button>Save password</button>
     </form>
@@ -335,9 +336,10 @@ document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>{
 // nothing, so a stray tap or scrolling the page can't make the volume or the tone jump.
 //   shown()        the value that the ESP32 reported, or less than 0
 //   change(v,was)  sends a new value
+//   keysJump       Home and End go all the way
 // Returns a function that ends a drag, and tells if there was one.
-function dragSlider(id,shown,change){
-  const s=$(id);let g=null,cur=+s.value,ended=0,rise=0,riseT=0;
+function dragSlider(id,shown,change,keysJump=false){
+  const s=$(id);let g=null,cur=+s.value,ended=0,rise=0,riseT=0,keyT=0;
   const latest=()=>{const v=shown();return v>=0&&!busy(id)?v:cur;};
   const set=v=>{
     v=Math.max(0,Math.min(+s.max,v));if(v===cur)return;
@@ -345,10 +347,11 @@ function dragSlider(id,shown,change){
   };
   s.addEventListener('pointerdown',e=>{
     if(g||!e.isPrimary||e.button||s.disabled)return;
-    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY};s.setPointerCapture(e.pointerId);
+    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY,w:s.clientWidth};s.setPointerCapture(e.pointerId);
   });
   s.addEventListener('pointermove',e=>{
     if(!g||e.pointerId!==g.id)return;
+    if(s.clientWidth!==g.w)return end(e);  // the phone was rotated: the distance means nothing now
     if(g.from===undefined){
       // A finger first has to show that it isn't scrolling the page
       const dx=Math.abs(e.clientX-g.x),dy=Math.abs(e.clientY-g.y);
@@ -361,11 +364,12 @@ function dragSlider(id,shown,change){
   ['pointerup','pointercancel','lostpointercapture'].forEach(n=>s.addEventListener(n,end));
   // The browser's own idea of the position: overruled while touching, otherwise (keyboard,
   // screen reader) accepted in small steps only, and up by at most 30 for a key that is held.
+  s.addEventListener('keydown',()=>keyT=Date.now());
   s.addEventListener('input',()=>{
     if(!g&&!s.disabled&&Date.now()-ended>700){
       cur=latest();if(Date.now()-riseT>400)rise=0;
       const up=s.value-cur;riseT=Date.now();
-      if(Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
+      if(keysJump&&Date.now()-keyT<200||Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
     }
     s.value=cur;
   });
@@ -374,7 +378,7 @@ function dragSlider(id,shown,change){
 function toneSlider(id,valId,cmd,fmt){
   dragSlider(id,()=>S[cmd],v=>{
     $(valId).textContent=fmt(v);$(id).setAttribute('aria-valuetext',fmt(v));post(cmd,{v});
-  });
+  },true);
 }
 toneSlider('bassS','bassV','bass',fmtTone);
 toneSlider('trebS','trebV','treble',fmtTone);
@@ -391,17 +395,18 @@ const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
 // stepping and stops when the keep-alives stop.
 function volButton(button,dir){
   const b=$(button),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0,id=0;
+  const atLimit=()=>{if(dir>0&&S.volTarget>=S.volLimit)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
   b.oncontextmenu=e=>e.preventDefault();
   // Keyboard and screen reader: one step per press. A key that is held down repeats,
   // which would pile up steps that keep going after it is released.
   b.onkeydown=e=>{if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault();};
   b.onclick=e=>{
-    if(e.detail||finger!==null||Date.now()-ended<700)return;  // a touch, already handled
-    editing.volS=0;post('volstep',{v:dir});
+    if(e.detail&&window.PointerEvent||finger!==null||Date.now()-ended<700)return;  // a touch, already handled
+    atLimit();editing.volS=0;post('volstep',{v:dir});
   };
   b.addEventListener('pointerdown',e=>{
     if(finger!==null||e.button)return;  // a second finger must not start another timer
-    e.preventDefault();finger=e.pointerId;b.setPointerCapture(finger);editing.volS=0;
+    e.preventDefault();finger=e.pointerId;b.setPointerCapture(finger);editing.volS=0;atLimit();
     holdT=setTimeout(()=>{
       // The number tells this hold from that of another phone, also after a stop got lost.
       holdT=0;id=1+Math.floor(Math.random()*2e9);post(start,{id});
@@ -414,8 +419,10 @@ function volButton(button,dir){
     if(holdT){clearTimeout(holdT);holdT=0;if(tap)post('volstep',{v:dir});}
     else{
       // A start that is still waiting must not go out after the button was released.
+      // It was a slow tap, so make it one step.
       const i=queue.findIndex(m=>m.c===start);
-      if(i>=0){queue.splice(i,1)[0].done(false);staysMuted(i);}
+      if(i>=0&&tap)Object.assign(queue[i],{c:'volstep',p:{v:dir},t:Date.now()});
+      else if(i>=0){queue.splice(i,1)[0].done(false);staysMuted(i);}
       else post('volstop',{id});
     }
   };
@@ -438,9 +445,10 @@ for(let i=1;i<=8;i++){
   t.onkeydown=e=>{if(e.key==='Enter')b.click();};
   b.onclick=async()=>{
     const n=t.value.trim();
+    t.blur();  // or the phone's keyboard may cover a message
     if(!await post('name',{i,n}))return;
     if(t.value.trim()===n)t.edited=false;
-    t.blur();b.textContent='Saved';setTimeout(()=>b.textContent='Save',2000);
+    b.textContent='Saved';setTimeout(()=>b.textContent='Save',2000);
   };
   row.append(t,b);$('names').append(l,row);
 }
@@ -475,6 +483,7 @@ $('uF').onsubmit=async e=>{
   e.preventDefault();const key=$('uKey').value;
   if(await wPost('/api/wifi/unlock',{key})){wMsg('');wLock(key);$('uKey').value='';wPoll();}
 };
+const SOON=' switches off in a minute.';
 function wRender(j){
   const first=W.ssid===undefined;W=j;
   document.querySelectorAll('.apn').forEach(e=>e.textContent=j.apSsid);
@@ -484,15 +493,16 @@ function wRender(j){
   fillRows($('wInfo'),rows);
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
   $('wGo').disabled=j.trial==='running';setText($('wGo'),j.trial==='running'?'Connecting\u2026':'Connect');$('wScan').disabled=scanning||j.trial==='running';
-  $('wWarn').hidden=!j.apDefault;$('wLost').hidden=!j.unsaved;
+  $('wWarn').hidden=!j.apDefault||!j.ssid;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
-    if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment.');
-    else if(j.trial==='ok'&&j.connected&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+' switches off in a minute.':''),'good');
+    if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment. If it doesn\u2019t come back, join that network on this device and open http://'+j.host+'.local.');
+    else if(j.trial==='ok'&&j.connected&&(j.ap||!first))wMsg('Connected to '+j.trialSsid+'. Join that network on this device, then open http://'+j.ip+' or http://'+j.host+'.local. '+(j.ap?j.apSsid+SOON:''),'good');
     else if(j.trial==='failed'&&!(first&&j.connected))wMsg(j.trialSsid+': '+j.trialError,'bad');
     else if(!j.trial&&wPrevTrial)wMsg('');  // connected before, but not any more
     if(j.trial==='ok')$('wPass').value='';
     wPrevTrial=j.trial;
   }
+  const m=$('wMsg');if(!j.ap&&m.textContent.endsWith(j.apSsid+SOON))m.textContent=m.textContent.slice(0,-(j.apSsid+SOON).length);
 }
 async function wPoll(){
   if(document.hidden)return;

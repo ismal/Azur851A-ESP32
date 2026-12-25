@@ -26,7 +26,8 @@ struct WebServer {
   String header(const char* n) { return hasHeader(n) ? headers[n] : ""; }
   bool hasArg(const char* n) { return args.count(n) > 0; }
   String arg(const char* n) { return args.count(n) ? args[n] : ""; }
-  void sendHeader(const char*, const char*) {}
+  Fields replyHeaders;
+  void sendHeader(const char* n, const char* v) { replyHeaders[n] = v; }
   void send(int c, const char*, const String& t) { code = c; text = t.s; }
   void send(int c, const char*) { code = c; text = ""; }
   void send_P(int c, const char*, const char* t) { code = c; text = t; }

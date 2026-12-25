@@ -17,6 +17,7 @@ struct Amp {
   int msPerStep = 0;           // "go to level" moves gradually, 0 = jumps
   bool passing = false;        // and reports the levels on the way
   int target = -1;
+  bool deaf = false;           // answers questions, but ignores all commands
   bool silentAtZero = false;   // says nothing about Volume Down when it can't go lower
   bool tellsStart = true;      // reports that the volume starts going down
   bool stopReplies = true;     // answers Volume Stop with its level
@@ -44,6 +45,7 @@ struct Amp {
   void receive(const std::string& f) {
     if (unplugged) return;
     if (f != "#2,02,") got.push_back(f);
+    if (deaf && f.rfind("#1,", 0) == 0) return;
     if (losesFrames > 0) { losesFrames--; return; }
     if (losesStops > 0 && f == "#1,16,") { losesStops--; return; }
     if (f.rfind("#1,13,", 0) == 0) { if (onSet) onSet(atoi(f.c_str() + 6)); ramp = 0; target = atoi(f.c_str() + 6); rampMs = fakeMs;
@@ -156,7 +158,7 @@ void testChangesElsewhere() {
     r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
   // The amp passes through the levels in between on its way down: - still goes lower
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
-    r.amp.say("#4,13,54\r"); r.run(2000); r.control.step(-1); r.run(4000); CHECK(r.amp.volume == 9); }
+    r.amp.say("#4,13,54\r"); r.run(20); r.control.step(-1); r.run(5000); CHECK(r.amp.volume == 9); }
   // A louder report than requested, and no confirmation: don't trust either
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
     r.amp.say("#4,13,54\r"); r.run(2000); r.amp.highest = 10; r.control.step(-1); r.run(3000); CHECK(r.amp.highest == 10); }
@@ -240,8 +242,8 @@ void testConfirmedLevels() {
   // The same, while the reply to the regular question is still on its way
   { Rig r(96, 55); r.learn(); r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10; r.run(4500); r.amp.unplugged = false; r.amp.replyDelay = 60;
     r.amp.say("#3,02,1.0\r"); r.run(30); r.control.step(-1); r.run(2000); CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
-  // The button was released before the level was found out
-  { Rig r; r.amp.stopReplies = false; r.control.holdStart(1); r.run(100); r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume == 30); }
+  // The button was released before the level was found out: that counts as a tap
+  { Rig r; r.amp.stopReplies = false; r.control.holdStart(1); r.run(100); r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume >= 30 && r.amp.volume <= 31); CHECK(r.amp.highest <= 31); }
   // Two phones: only the one that started the hold can keep it going or stop it
   { Rig r; r.learn(); r.control.holdStart(-1, 1); r.run(100); r.control.holdStart(1, 2);
     for (int i = 0; i < 12; i++) { r.run(250); r.control.holdKeepAlive(1); } CHECK(r.amp.volume <= 36); }
@@ -326,7 +328,7 @@ void testStalls() {
   { Rig r; r.amp.stopReplies = false; r.control.step(1); for (int i = 0; i < 3000 && r.amp.got.size() < 4; i++) r.run(1); CHECK(r.amp.got.back() == "#1,16,"); r.run(3000, true); CHECK(r.amp.volume >= 29); }
   // Released while other commands are waiting
   for (int wait = 0; wait < 1200; wait += 50) { Rig r; r.amp.stopReplies = false; r.control.holdStart(1); for (int i = 0; i < wait; i++) { r.run(1); r.control.holdKeepAlive(); if (i % 100 == 0) r.driver.inputUp(); }
-    while (r.driver.inputUp()) {} const int at = r.amp.volume; r.control.holdEnd(); r.run(3000); CHECK(r.amp.volume == at); }
+    while (r.driver.inputUp()) {} r.control.holdEnd(); r.run(3000); int sets = 0; for (auto& f : r.amp.got) sets += f.rfind("#1,13,", 0) == 0; CHECK(sets <= std::max(1, wait / 150 + 1)); CHECK(r.amp.volume >= 29); }
   // A refused level leaves an earlier tap alone
   { Rig r; r.learn(); while (r.driver.inputUp()) {} r.control.step(-1); CHECK(!r.control.set(50)); CHECK(r.control.sendRaw("#1,13,50") == VolumeControl::BUSY); r.run(2000); CHECK(r.amp.volume == 29); }
 }
@@ -363,6 +365,27 @@ void testFullReview() {
     for (int i = 0; i < 8; i++) { r.control.step(-1); r.run(1000); } CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,15,") <= 4); }
   // A command that has to go out now gets its turn, also while others keep coming
   { Rig r; r.learn(); r.control.step(-1); for (int i = 0; i < 400 && r.amp.volume == 30; i++) { while (r.driver.inputUp()) {} r.run(1); } CHECK(r.amp.volume == 29); }
+}
+
+// Findings of the second full review
+void testSlowTaps() {
+  // However long − or + is pressed, it does something: at least one step, and never the other way
+  for (int kind = 0; kind < 4; kind++) for (int direction : { -1, 1 }) for (int ms = 10; ms < 1500; ms += 30) {
+    Rig r; r.learn(); r.run(3000); r.amp.replyDelay = kind * 50; if (kind == 3) { r.amp.replyDelay = 0; r.amp.stopReplies = false; }
+    r.control.holdStart(direction, 5); for (int i = 1; i <= ms; i++) { r.run(1); if (i % 250 == 0) r.control.holdKeepAlive(5); }
+    const int at = r.amp.volume; r.control.holdEnd(5); r.run(4000); const int moved = (r.amp.volume - 30) * direction;
+    CHECK(moved >= 1 && moved <= ms / 150 + 2); CHECK(abs(r.amp.volume - at) <= 2); }
+  // Not for the hold of another phone, nor when the stop comes much too late
+  { Rig r; r.learn(); r.run(3000); r.amp.replyDelay = 100; r.control.holdStart(1, 5); r.run(20); r.control.holdEnd(6); r.run(20); CHECK(r.amp.volume == 30); }
+  { Rig r; r.amp.stopReplies = false; r.control.holdStart(1, 5); r.run(1000, true); r.control.holdEnd(5); r.run(3000); CHECK(r.amp.volume == 30); }
+  // The amp ignores commands for a while, for example when it starts: + must not end up at 1
+  for (int gap : { 400, 1000, 1500, 2500 }) { Rig r; r.control.step(1); r.run(5000); const int at = r.amp.volume; r.amp.deaf = true; int lowest = at;
+    for (int ms = 0; ms < 9000; ms++) { if (ms == 4000) r.amp.deaf = false; if (ms % gap == 0) r.control.step(1); r.run(1); lowest = std::min(lowest, r.amp.volume); } CHECK(lowest >= at - 1); CHECK(r.amp.volume > at); }
+  // Someone turns it up while a change is not confirmed: the limit doesn't wait for that change
+  for (int perStep : { 0, 40 }) { Rig r(60, 10); r.learn(); r.amp.msPerStep = perStep; if (!perStep) r.amp.losesFrames = 1; r.control.set(50); r.run(100); r.amp.turnKnob(90); r.run(perStep ? 3300 : 2000); CHECK(r.amp.volume <= 60); }
+  // The reply to a large change is lost: "quieter" is still done, also as the rest of a drag
+  { Rig r(96, 20); r.learn(); r.amp.mutedReplies = true; r.control.set(50); r.run(100); r.amp.mutedReplies = false; r.run(100); r.control.step(-1); r.run(5000); CHECK(r.amp.volume == 49); }
+  { Rig r(96, 90); r.learn(); r.amp.mutedReplies = true; r.control.setFrom(90, 20); r.run(100); r.amp.mutedReplies = false; r.control.setFrom(20, 15); r.run(9000); CHECK(r.amp.volume == 15); }
 }
 
 // Whatever happens at the amp, to the cable and on the phones, the volume never jumps up.
@@ -479,6 +502,7 @@ int main() {
   testLastMoment();
   testStalls();
   testFullReview();
+  testSlowTaps();
   testReplies();
   }
   testAnything();
