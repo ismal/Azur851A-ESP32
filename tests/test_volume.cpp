@@ -12,6 +12,7 @@ struct Amp {
   HardwareSerial port;
   int volume = 30, ramp = 0, highest = 0, volumeUps = 0;
   bool unplugged = false;      // nothing gets through, in either direction
+  bool muted = false;
   bool mutedReplies = false;   // commands arrive, replies are lost
   bool instantDown = false;    // Volume Down moves it a step at once, not only after a while
   int msPerStep = 0;           // "go to level" moves gradually, 0 = jumps
@@ -72,6 +73,7 @@ struct Amp {
     else if (f == "#1,14,") { ramp = 1; volumeUps++; say("#4,14,\r"); }
     else if (f == "#1,15,") { target = -1; if (silentAtZero && volume == 0) return; ramp = -1; rampMs = fakeMs; if (instantDown && volume > 0) volume--; if (tellsStart) say("#4,15,\r"); }
     else if (f == "#1,16,") { bool was = ramp != 0 || target >= 0; ramp = 0; target = -1; if (was || stopReplies) say("#4,16,%02d\r", volume); }
+    else if (f == "#1,12,0" || f == "#1,12,1") { muted = f == "#1,12,0"; say("#4,12,%d\r", muted); }  // the reply is the other way round
     else if (f == "#2,02,") say("#3,02,1.0\r");
   }
   void tick() {
@@ -325,12 +327,21 @@ void testLastMoment() {
     if (late) r.control.holdKeepAlive(); r.run(3000); CHECK(r.amp.volume == 30); }
 }
 
+// On a real 851A 0 mutes, while it reports that as 1. A raw command goes out as it was typed.
+void testMuteDirection() {
+  Rig r; r.learn();
+  auto is = [&](bool muted) { r.run(3000); return r.amp.muted == muted && r.driver.state().mute == (muted ? 1 : 0); };
+  r.control.setMute(true); CHECK(is(true)); r.control.setMute(false); CHECK(is(false));
+  CHECK(!r.control.sendRaw("#1,12,0")); CHECK(is(true)); CHECK(r.amp.got.back() == "#1,12,0");
+  CHECK(!r.control.sendRaw("#1,12,1")); CHECK(is(false)); CHECK(r.amp.got.back() == "#1,12,1");
+}
+
 // Findings of the fourth review: unmuting, and an ESP32 that was busy for a while
 void testStalls() {
-  auto order = [](Rig& r) { std::string s; for (auto& f : r.amp.got) if (f == "#1,12,0") s += "unmute "; else if (f == "#1,12,1") s += "mute "; else if (f.rfind("#1,13,", 0) == 0) s += f.substr(6) + " "; return s; };
+  auto order = [](Rig& r) { std::string s; for (auto& f : r.amp.got) if (f == "#1,12,1") s += "unmute "; else if (f == "#1,12,0") s += "mute "; else if (f.rfind("#1,13,", 0) == 0) s += f.substr(6) + " "; return s; };
   for (int delay : { 0, 120 }) for (int age : { 0, 1000 }) {
     { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.setFrom(50, 10); CHECK(r.control.setMute(false)); r.run(1500); CHECK(order(r) == "10 unmute "); }
-    { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.step(-1); CHECK(!r.control.sendRaw("#1,12,0")); r.run(1500); CHECK(order(r) == "49 unmute "); }
+    { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.step(-1); CHECK(!r.control.sendRaw("#1,12,1")); r.run(1500); CHECK(order(r) == "49 unmute "); }
     { Rig r(96, 50); r.learn(); r.run(age); r.amp.replyDelay = delay; r.control.set(10); r.control.setMute(false); r.run(1500); CHECK(order(r) == "10 unmute "); } }
   // Muting never waits, and cancels an unmute that does. Without volume changes nothing waits.
   { Rig r(96, 50); r.learn(); r.run(1000); r.control.setFrom(50, 10); r.control.setMute(false); r.control.setMute(true); r.run(1500); CHECK(order(r) == "mute 10 "); }
@@ -365,16 +376,16 @@ void testFullReview() {
   // It moves gradually: don't stop it half way, whether it reports the levels in between or not
   for (bool passing : { false, true }) for (bool known : { false, true }) for (int ms : { 10, 30, 50, passing ? 400 : 70 }) for (int to : { 10, 90 }) {
     Rig r(96, to == 10 ? 55 : 30); if (known) r.learn(); r.amp.msPerStep = ms; r.amp.passing = passing; r.control.set(to); r.control.setMute(false); r.run(60000);
-    CHECK(r.amp.volume == to); CHECK(r.amp.got.back() == "#1,12,0"); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,16,") == 0); }
+    CHECK(r.amp.volume == to); CHECK(r.amp.got.back() == "#1,12,1"); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,16,") == 0); }
   { Rig r(96, 40); r.learn(); r.amp.msPerStep = 60; for (int i = 0; i < 6; i++) { r.control.step(-1); r.run(150); } r.run(2000); CHECK(r.amp.volume == 34); }
   // A volume change that was dropped keeps the amp muted: by the limiter, and by the knob
   { Rig r(60, 55); r.learn(); r.run(2000); r.amp.turnKnob(70); r.run(30); r.control.setFrom(70, 10); r.control.setMute(false); r.run(4000);
-    CHECK(r.amp.volume == 60); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+    CHECK(r.amp.volume == 60); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 0); }
   { Rig r(96, 50); r.learn(); r.amp.replyDelay = 100; r.control.setFrom(50, 45); r.run(20); r.control.setFrom(45, 10); r.control.setMute(false); r.amp.port.feed("#4,13,52\r"); r.run(4000); CHECK(r.amp.volume == 45);
-    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 0); }
   // Too late to do it, for example after the ESP32 was busy
   { Rig r(96, 50); r.learn(); r.run(1000); r.control.setFrom(50, 10); r.control.setMute(false); r.run(4000, true); r.run(3000); CHECK(r.amp.volume == 50);
-    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 0); }
   // At 0, with an amp that then answers nothing about the volume: + still works, a step at a time
   { Rig r(96, 0); r.amp.stopReplies = false; r.amp.silentAtZero = true; r.run(3000);
     for (int i = 0; i < 4; i++) { r.control.step(1); r.run(3500); } CHECK(r.amp.volume >= 1 && r.amp.volume <= 3); CHECK(r.amp.highest <= 3); }
@@ -434,13 +445,13 @@ void testSlowTaps() {
     for (int ms = 0; ms < deaf + 6000; ms++) { if (ms == deaf) r.amp.deaf = false; if (ms % 1000 == 0) r.control.step(1); r.run(1); lowest = std::min(lowest, r.amp.volume); } CHECK(lowest >= 40); CHECK(r.amp.volume > 41); }
   // Two changes, and then both the reply to the first and the second change itself get lost: stay muted
   { Rig r(96, 10); r.learn(); r.amp.mutedReplies = true; r.control.set(90); r.run(100); r.amp.losesFrames = 1; r.control.set(10); r.control.setMute(false); r.run(100); r.amp.mutedReplies = false; r.run(12000);
-    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); CHECK(r.known() == r.amp.volume); }
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 0); CHECK(r.known() == r.amp.volume); }
   // An amp that says nothing at 0, but once seemed to answer Volume Stop: + must get it out of there
   { Rig r(96, 5); r.amp.instantDown = true; r.amp.stopReplies = false; r.amp.silentAtZero = true; r.control.step(-1); r.run(20); r.amp.say("#4,16,%02d\r", 5); r.run(6000); r.amp.turnKnob(0); r.run(60000);
     for (int i = 0; i < 7; i++) { r.control.step(1); r.run(5000); } CHECK(r.amp.volume >= 1 && r.amp.volume <= 6); }
   // A second large change while the first is under way, on an amp that moves slowly and only reports the end
   { Rig r(96, 10); r.learn(); r.amp.msPerStep = 40; r.amp.passing = false; r.control.set(90); r.run(3000); r.amp.highest = 10; r.control.set(10); r.control.setMute(false); r.run(1600);
-    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); r.run(6000); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 1); CHECK(r.amp.volume == 10); r.control.step(1); r.run(3000); CHECK(r.amp.volume == 11); }
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 0); r.run(6000); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,1") == 1); CHECK(r.amp.volume == 10); r.control.step(1); r.run(3000); CHECK(r.amp.volume == 11); }
   // The same level twice, from an amp that says nothing when it is already there: a tap doesn't have to wait long
   { Rig r; r.learn(); r.amp.mutedReplies = true; r.control.set(30); r.run(100); r.control.set(30); r.run(100); r.amp.mutedReplies = false; r.control.step(1); r.run(2500); CHECK(r.amp.volume == 31); }
   // Someone keeps turning it up while the limit pulls it down. Every amp must end at the limit or below
@@ -569,6 +580,7 @@ int main() {
   testQueue();
   testConfirmedLevels();
   testLastMoment();
+  testMuteDirection();
   testStalls();
   testFullReview();
   testBetweenCommands();

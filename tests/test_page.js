@@ -36,7 +36,7 @@ class Page {
   constructor(answer, old = false) {  // old: a browser without pointer events
     this.now = 1e9; this.timers = []; this.commands = []; this.timerId = 0; this.elements = {}; this.wifi = { ssid: 'Home', apSsid: 'CA851A', connected: true, ap: false, trial: '', trialError: '', ip: '1.2.3.4', host: 'azur851a' };
     this.state = { volume: 50, volTarget: 50, volLimit: 60, ramp: 0, power: 1, mute: 0, tape: 0, direct: 0, input: 1, names: [], rxAge: 1, seq: 0, log: [], error: 0 };
-    const page = this, now = () => this.now, later = repeat => (f, ms = 0) => { this.timers.push({ id: ++this.timerId, at: this.now + ms, f, repeat: repeat && ms }); return this.timerId; };
+    const page = this, now = () => this.now + (this.clock || 0), later = repeat => (f, ms = 0) => { this.timers.push({ id: ++this.timerId, at: this.now + ms, f, repeat: repeat && ms }); return this.timerId; };
     const clear = id => { this.timers = this.timers.filter(t => t.id !== id); };
     const made = [], get = id => made.find(e => e.id === id) || (this.elements[id] ||= new Element());  // also those that the script creates
     this.document = Object.assign(new Element(), { getElementById: get, createElement: t => { const e = new Element(t); if (made.length < 500) made.push(e); return e; }, querySelectorAll: () => [], body: new Element(), hidden: false, activeElement: null });
@@ -364,6 +364,20 @@ const tests = {
   async 'searching while the ESP32 is connecting'() {
     const p = new Page(url => url === '/api/wifi/scan' ? [200, '{"scanning":false,"failed":true,"busy":true,"networks":[]}'] : null); await p.run(2000);
     await p.$('wScan').fire('click'); check('says so', p.$('wList').textContent.includes('busy'));
+  },
+  async 'left is never louder, however narrow the slider is'() {
+    for (const width of [0, 10, 40, 316]) {
+      const p = new Page(); await p.run(2000); p.$('volS').clientWidth = width;
+      p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 140); await p.run(500);
+      const v = p.sent('volume').map(c => +c.v); check('quieter at ' + width, v.length > 0 && v.every(x => x < 50 && x > 20));
+    }
+  },
+  async 'the clock is set back'() {
+    const p = new Page(); await p.run(2000); p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 140); p.$('volS').fire('pointerup');
+    p.$('mute').fire('pointerup', { pointerType: 'touch', clientX: 40, clientY: 30 }); await p.run(300);
+    p.clock = -3600000; Object.assign(p.state, { volume: 20, volTarget: 20, mute: 1 }); await p.run(4000);
+    check('volume is shown', p.$('vol').textContent === '20'); p.$('mute').fire('click'); await p.run(300);
+    check('mute still works', p.sent('mute').map(c => c.v).join() === '1,0');
   },
   async 'network names with line breaks survive the text field'() {
     const p = new Page(url => url === '/api/wifi/scan' ? [200, JSON.stringify({ networks: [{ s: 'My\nWiFi', r: -50, e: 1 }] })] : null); await p.run(2000);

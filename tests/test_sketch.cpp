@@ -44,6 +44,17 @@ void testWhoMayAsk() {
   run(200); CHECK(sent.empty());
 }
 
+// The same for the WiFi settings: a wrong password then doesn't count either
+void testGaveUpOnSettings() {
+  const std::string key = DEFAULT_AP_PASSWORD; const int restarts = ESP.restarts;
+  server.sender.gone = true;
+  CHECK(admin("POST /api/wifi/ap", { { "key", key }, { "pass", "my own password" } }) == 0); CHECK(wifi.isApPassword(DEFAULT_AP_PASSWORD));
+  CHECK(admin("POST /api/wifi/connect", { { "key", key }, { "ssid", "Home" }, { "pass", "password1" } }) == 0);
+  CHECK(admin("POST /api/factory-reset", { { "key", key } }) == 0); CHECK(ESP.restarts == restarts);
+  for (int i = 0; i < 6; i++) admin("POST /api/wifi/unlock", { { "key", "wrong" } });
+  server.sender.gone = false; CHECK(admin("POST /api/wifi/unlock", { { "key", key } }) == 200);
+}
+
 // The page gave up on a request that had to wait, and said so: don't carry it out after all, except a stop
 void testGaveUp() {
   run(3000); sent.clear(); server.sender.gone = true;
@@ -151,6 +162,7 @@ int main() {
   setup(); CHECK(!sent.empty() && sent.size() >= 2 && sent[1] == "#1,16,"); run(500);
   testWhoMayAsk();
   testGaveUp();
+  testGaveUpOnSettings();
   testValues();
   testVolume();
   testTooManyCommands();

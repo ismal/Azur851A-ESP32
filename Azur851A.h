@@ -64,6 +64,8 @@ public:
   bool inputDown();
   bool setTapeMonitor(bool on);
   bool setPower(bool on);
+  // As a command, 0 mutes and 1 unmutes. The amp reports it the other way round.
+  static constexpr char MUTE_ON = '0', MUTE_OFF = '1';
   bool setMute(bool on);
   bool setVolume(int level);         // 0..96
   // There is no volumeUp(): the amp would keep raising the volume until it gets

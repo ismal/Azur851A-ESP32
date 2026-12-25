@@ -184,9 +184,12 @@ bool Azur851A::inputDown()             { return send(1, 10); }
 bool Azur851A::setTapeMonitor(bool on) { return send(1, 8, on ? "1" : "0"); }
 bool Azur851A::setPower(bool on)       { return send(1, 11, on ? "1" : "0"); }
 
-// The V1.0 document is contradictory here ("0 - Mute On; 1 - Mute Off"), but its
-// own example and the Group 4 reply table both use 1 = mute on.
-bool Azur851A::setMute(bool on)        { return send(1, 12, on ? "1" : "0"); }
+// The V1.0 document contradicts itself here. Its command table says "0 - Mute On", and that is
+// how a real 851A works: https://github.com/errestan/cambridge-audio-azur-851
+bool Azur851A::setMute(bool on) {
+  const char d[] = { on ? MUTE_ON : MUTE_OFF, '\0' };
+  return send(1, 12, d);
+}
 
 bool Azur851A::setVolume(int level) {
   char d[4];

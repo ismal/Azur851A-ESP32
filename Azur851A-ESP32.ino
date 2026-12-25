@@ -389,6 +389,7 @@ Guesses& guessesFrom(const IPAddress& address) {
 // so that not everyone on your network can lock you out.
 bool unlocked() {
   if (!fromOurPage()) return false;
+  if (!server.client().connected()) return false;  // the page gave up on it, see handleCommand()
   Guesses& guesses = guessesFrom(server.client().remoteIP());
   if (guesses.wrong >= MAX_WRONG_PASSWORDS) {
     if (millis() - guesses.lastMs < PASSWORD_LOCK_MS) {

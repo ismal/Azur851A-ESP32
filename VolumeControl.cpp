@@ -378,7 +378,8 @@ const char* VolumeControl::sendRaw(String line) {
       if (atoi(d) > 96) return "Volume must be 00 to 96.";
       return set(atoi(d)) ? nullptr : BUSY;
     }
-    if (number == 12 && (c[6] == '0' || c[6] == '1') && c[7] == '\0') return setMute(c[6] == '1') ? nullptr : BUSY;
+    if (number == 12 && (c[6] == Azur851A::MUTE_ON || c[6] == Azur851A::MUTE_OFF) && c[7] == '\0')
+      return setMute(c[6] == Azur851A::MUTE_ON) ? nullptr : BUSY;
   }
   return amp_.sendRaw(line) ? nullptr : BUSY;
 }

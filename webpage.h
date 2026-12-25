@@ -42,6 +42,7 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
 #toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 @media(min-width:600px){
   #bar>div{grid-template-columns:4.6rem 1fr 19rem;gap:16px}
+  #bar>div{grid-template-columns:4.6rem 1fr min(19rem,55%)}  /* room for the slider with very large text */
   #volB{grid-column:auto}
   main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
   html{scroll-padding-bottom:calc(100px + env(safe-area-inset-bottom))}
@@ -214,6 +215,10 @@ async function req(url,opts={},ms=3000){
 let toastT=0;
 function toast(text){$('toast').textContent=text;clearTimeout(toastT);toastT=setTimeout(()=>$('toast').textContent='',5000);}
 
+// Milliseconds, like Date.now(), but it never goes back when the clock of the phone is changed.
+let lastT=0,skipped=0;
+function clock(){const t=Date.now();if(t<lastT)skipped+=lastT-t;lastT=t;return t+skipped;}
+
 // Commands go out one at a time, so they can't overtake each other. If the ESP32
 // doesn't answer, the ones waiting are dropped instead of arriving late, except a
 // stop. Resolves to true once the ESP32 has accepted the command, false if it
@@ -239,12 +244,12 @@ function post(c,p={}){
       }
       if(c==='mute')for(let i=queue.length;i--;)if(queue[i].c===c)queue.splice(i,1)[0].done(null);  // only the last one counts
       const at=c==='volstop'?0:c==='mute'&&p.v===1?queue.findIndex(m=>VOLUME.includes(m.c)):-1;
-      queue.splice(at<0?queue.length:at,0,{c,p,done,t:Date.now()});
+      queue.splice(at<0?queue.length:at,0,{c,p,done,t:clock()});
     }
     if(!sending)pump();
   });
 }
-const tooOld=m=>m.c==='volstep'&&Date.now()-m.t>1000;
+const tooOld=m=>m.c==='volstep'&&clock()-m.t>1000;
 function skip(m,at=0){toast('Slow connection. Some taps were skipped.');m.done(false);staysMuted(at);}
 // Someone who turns the volume down and then unmutes doesn't want to unmute at the old
 // volume. So if the change doesn't happen, forget the unmute that was waiting behind it.
@@ -280,7 +285,7 @@ async function pump(){
 const fmtVol=v=>v<0?'\u2013':String(v);
 const fmtTone=v=>v<0?'\u2013':(v>15?'+':'')+(v-15);
 const fmtBal=v=>v<0?'\u2013':v===8?'C':v<8?'L'+(8-v):'R'+(v-8);
-const busy=id=>Date.now()-(editing[id]||0)<1500;
+const busy=id=>clock()-(editing[id]||0)<1500;
 function ago(ms){if(ms<0)return'never';const s=Math.round(ms/1000);return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago';}
 function fmtUp(s){const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h?h+'h '+m+'m':m+'m '+(s%60)+'s';}
 
@@ -297,9 +302,9 @@ for(let i=1;i<=7;i++){
 let picking=null;
 async function pickInput(c,p,arrived){
   const mine=picking={arrived,at:Infinity,ms:arrived?2000:1200};$('bal').disabled=true;
-  mine.at=await post(c,p)?Date.now():0;
+  mine.at=await post(c,p)?clock():0;
 }
-const inputSettled=j=>picking.at<Infinity&&(picking.arrived&&picking.arrived(j)||Date.now()-picking.at>picking.ms);
+const inputSettled=j=>picking.at<Infinity&&(picking.arrived&&picking.arrived(j)||clock()-picking.at>picking.ms);
 $('bal').onclick=()=>{
   if(picking)return;
   const v=S.input,b=S.inputBalanced===1?0:1;
@@ -317,18 +322,18 @@ document.addEventListener('keydown',e=>{if(e.repeat&&(e.key==='Enter'||e.key==='
 // setting at all, taps alternate between on and off.
 const TOGGLES=['power','mute','tape','direct'],asked={};
 async function toggle(k){
-  const now=asked[k]?asked[k].v:S[k],mine=asked[k]={v:now===1?0:1,t:Date.now()};
+  const now=asked[k]?asked[k].v:S[k],mine=asked[k]={v:now===1?0:1,t:clock()};
   if(await post(k,{v:mine.v})===false&&asked[k]===mine)delete asked[k];
 }
 TOGGLES.forEach(k=>$(k).onclick=()=>toggle(k));
 // A browser doesn't count it as a click if the finger moved. For Mute it should count.
 (()=>{
   const b=$('mute');let done=0;
-  b.onclick=()=>{if(Date.now()-done>700)toggle('mute');};
+  b.onclick=()=>{if(clock()-done>700)toggle('mute');};
   b.addEventListener('pointerup',e=>{
     const r=b.getBoundingClientRect();
     if(e.pointerType!=='touch'||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)return;
-    done=Date.now();toggle('mute');
+    done=clock();toggle('mute');
   });
 })();
 document.querySelectorAll('#spk button').forEach(b=>b.onclick=()=>post('speakers',{v:b.dataset.v}));
@@ -349,7 +354,7 @@ function dragSlider(id,shown,change,keysJump=false){
   const latest=()=>{const v=shown();return v>=0&&!busy(id)?v:cur;};
   const set=v=>{
     v=Math.max(0,Math.min(+s.max,v));if(v===cur)return;
-    const was=cur;cur=v;editing[id]=Date.now();change(v,was);
+    const was=cur;cur=v;editing[id]=clock();change(v,was);
   };
   s.addEventListener('pointerdown',e=>{
     if(e.button)return;
@@ -365,25 +370,25 @@ function dragSlider(id,shown,change,keysJump=false){
       if(e.pointerType==='touch'){if(dx<8||dx<dy)return;g.x=e.clientX;}
       g.from=cur=latest();
     }
-    set(Math.round(g.from+(e.clientX-g.x)*s.max/(s.clientWidth-16)));s.value=cur;
+    set(Math.round(g.from+(e.clientX-g.x)*s.max/Math.max(100,s.clientWidth-16)));s.value=cur;
   });
-  const stop=()=>{g=null;ended=Date.now();s.value=cur;};
-  const end=e=>{if(down.delete(e.pointerId))ended=Date.now();if(g&&e.pointerId===g.id)stop();};
+  const stop=()=>{g=null;ended=clock();s.value=cur;};
+  const end=e=>{if(down.delete(e.pointerId))ended=clock();if(g&&e.pointerId===g.id)stop();};
   ['pointerup','pointercancel','lostpointercapture'].forEach(n=>s.addEventListener(n,end));
   // The browser's own idea of the position: overruled as long as a finger or mouse button is
   // down, also after the drag was cancelled. Otherwise (keyboard,
   // screen reader) accepted in small steps only, and up by at most 30 for a key that is held.
-  s.addEventListener('keydown',()=>{keyT=Date.now();down.clear();});
+  s.addEventListener('keydown',()=>{keyT=clock();down.clear();});
   s.addEventListener('input',()=>{
     if(!g)cur=latest();
-    if(!g&&!down.size&&!s.disabled&&Date.now()-ended>700){
-      if(Date.now()-riseT>400)rise=0;
-      const up=s.value-cur;riseT=Date.now();
-      if(keysJump&&Date.now()-keyT<200||Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
+    if(!g&&!down.size&&!s.disabled&&clock()-ended>700){
+      if(clock()-riseT>400)rise=0;
+      const up=s.value-cur;riseT=clock();
+      if(keysJump&&clock()-keyT<200||Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
     }
     s.value=cur;
   });
-  return ()=>{const active=!!g;g=null;ended=Date.now();editing[id]=0;return active;};
+  return ()=>{const active=!!g;g=null;ended=clock();editing[id]=0;return active;};
 }
 function toneSlider(id,valId,cmd,fmt){
   dragSlider(id,()=>S[cmd],v=>{
@@ -406,11 +411,11 @@ const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
 let quieterT=0;  // when someone last pressed −
 function volButton(button,dir){
   const b=$(button),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0,id=0;
-  const atLimit=()=>{if(dir<0)quieterT=Date.now();else if(S.volTarget>=S.volLimit&&Date.now()-quieterT>1500)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
+  const atLimit=()=>{if(dir<0)quieterT=clock();else if(S.volTarget>=S.volLimit&&clock()-quieterT>1500)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
   b.oncontextmenu=e=>e.preventDefault();
   // Keyboard and screen reader: one step per press.
   b.onclick=e=>{
-    if(e.detail&&window.PointerEvent||finger!==null||Date.now()-ended<700)return;  // a touch, already handled
+    if(e.detail&&window.PointerEvent||finger!==null||clock()-ended<700)return;  // a touch, already handled
     atLimit();editing.volS=0;post('volstep',{v:dir});
   };
   b.addEventListener('pointerdown',e=>{
@@ -424,13 +429,13 @@ function volButton(button,dir){
   });
   const end=tap=>{
     if(finger===null)return;
-    finger=null;ended=Date.now();clearInterval(keep);
+    finger=null;ended=clock();clearInterval(keep);
     if(holdT){clearTimeout(holdT);holdT=0;if(tap)post('volstep',{v:dir});}
     else{
       // A start that is still waiting must not go out after the button was released.
       // It was a slow tap, so make it one step.
       const i=queue.findIndex(m=>m.c===start);
-      if(i>=0&&tap)Object.assign(queue[i],{c:'volstep',p:{v:dir},t:Date.now()});
+      if(i>=0&&tap)Object.assign(queue[i],{c:'volstep',p:{v:dir},t:clock()});
       else if(i>=0){queue.splice(i,1)[0].done(false);staysMuted(i);}
       else post('volstop',{id});
     }
@@ -624,7 +629,7 @@ function render(j){
   }
   press($('mute'),j.mute===1);
 
-  TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||Date.now()-a.t>2000))delete asked[k];});
+  TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||clock()-a.t>2000))delete asked[k];});
   for(let i=1;i<=7;i++){const b=$('in'+i);setText(b,j.names[i-1]||NAMES[i-1]);press(b,j.input===i);}
   const bal=$('bal');
   if(picking&&inputSettled(j))picking=null;
