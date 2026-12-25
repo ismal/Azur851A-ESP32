@@ -5,7 +5,7 @@
 Needs a C++17 compiler: g++ or clang++ (or one named in CXX), or on Windows the
 Visual Studio Build Tools. The tests of the web page need Node.js.
 """
-import glob, os, shutil, subprocess, sys, tempfile
+import glob, os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -55,6 +55,16 @@ def build_and_run(name, sources, build, compiler):
     return result.returncode == 0, result.stdout + result.stderr
 
 
+def like_arduino(sketch):
+    """Declares every function above the first one, as the Arduino IDE does. A type that is used
+    in such a declaration but comes later in the sketch is an error there, so here too."""
+    found = list(re.finditer(r"^(?!struct|class|enum)(\w[\w:<>&*, ]*[ &*]\w+\((.*)\)) \{", sketch, re.M))
+    assert len(found) >= len(re.findall(r"^\}$", sketch, re.M)), "a function in the sketch was not recognised"
+    declarations = "".join(f"{f[1]};\n" for f in found if "=" not in f[2])
+    at = found[0].start()
+    return sketch[:at] + declarations + sketch[at:]
+
+
 def run_page_tests():
     if not shutil.which("node"):
         return False, "web page: NOT TESTED, Node.js is not installed\n"
@@ -73,7 +83,8 @@ def main():
         sketch = (ROOT / "Azur851A-ESP32.ino").read_text(encoding="utf-8")
         page = '#include "webpage.h"'
         assert page in sketch
-        (build / "sketch.inc").write_text(sketch.replace(page, 'const char INDEX_HTML[] = "the page";'), encoding="utf-8")
+        sketch = like_arduino(sketch.replace(page, 'const char INDEX_HTML[] = "the page";'))
+        (build / "sketch.inc").write_text(sketch, encoding="utf-8")
         with ThreadPoolExecutor() as pool:
             page_result = pool.submit(run_page_tests)
             results = list(pool.map(lambda p: build_and_run(p[0], p[1], build, compiler), PROGRAMS.items()))

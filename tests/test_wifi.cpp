@@ -16,7 +16,7 @@ void setUpHome(WifiSetup& w) {
 
 void testFirstStart() {
   fresh(); WifiSetup w; w.begin(); run(w, 2);
-  CHECK(w.apActive() && WiFi.ap && WiFi.apPassword == DEFAULT_AP_PASSWORD); CHECK(WiFi.begins == 0); CHECK(says(w, "\"apDefault\":true"));
+  CHECK(w.apActive() && WiFi.ap && WiFi.apPassword == DEFAULT_AP_PASSWORD); CHECK(WiFi.begins == 0); CHECK(!WiFi.sleeps); CHECK(says(w, "\"apDefault\":true"));
   WiFi.clients = 1;
   CHECK(!w.connectTo("Home", "wrongpass1")); CHECK(w.connectTo("Home", "homepass1") != nullptr); run(w, 25);
   CHECK(says(w, "\"trial\":\"failed\"") && says(w, "Check the password")); CHECK(!flash.data.count("net/sta")); CHECK(w.apActive());

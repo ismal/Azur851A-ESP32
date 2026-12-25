@@ -67,9 +67,9 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-
 #toast:empty{display:none}
 #wList .active .hint{color:inherit}
 #err{display:none;background:#3a1715;border-color:var(--warn)}
-.info{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:.9rem}
+.info{display:grid;grid-template-columns:fit-content(50%) minmax(0,1fr);gap:4px 14px;font-size:.9rem}
 .info span:nth-child(odd){color:var(--dim)}
-.info span,#wMsg{word-break:break-word}
+.info>*,#wMsg{overflow-wrap:anywhere}
 details{margin-top:4px}
 summary{cursor:pointer;color:var(--dim);min-height:44px;display:flex;align-items:center;-webkit-tap-highlight-color:transparent}
 summary::-webkit-details-marker{display:none}
@@ -151,7 +151,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
     <p><button id="wScan">Search for networks</button></p>
     <div id="wList"></div>
     <form id="wF">
-      <label>Network name<input type="text" id="wSsid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required></label>
+      <label>Network name<input type="text" id="wSsid" maxlength="32" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" required></label>
       <label>Password<input type="password" id="wPass" maxlength="64" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" placeholder="Leave empty for an open network"></label>
       <label class="check"><input type="checkbox" data-show="wPass">Show password</label>
       <button id="wGo">Connect</button>

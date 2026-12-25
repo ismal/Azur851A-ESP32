@@ -99,6 +99,7 @@ void WifiSetup::begin() {
   }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   WiFi.persistent(false);         // this class remembers the network itself
   WiFi.setAutoReconnect(false);   // and reconnects itself
+  WiFi.setSleep(false);           // or every tap waits until the radio wakes up
   WiFi.setHostname(HOSTNAME);
   WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);  // with several routers or repeaters: use the strongest
   if (ssid_.length()) startAttempt(ssid_, password_);

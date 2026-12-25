@@ -405,6 +405,9 @@ void testSlowTaps() {
     Rig r(60, 55); r.learn(); r.amp.stopReplies = answers; r.amp.msPerStep = perStep; for (int i = 0; i < steps; i++) { r.amp.turnKnob(r.amp.volume + 1); r.run(every); } r.run(10000); CHECK(r.amp.volume <= 60); }
   // Someone turns it up while a change is not confirmed: the limit doesn't wait for that change
   for (int perStep : { 0, 40 }) { Rig r(60, 10); r.learn(); r.amp.msPerStep = perStep; if (!perStep) r.amp.losesFrames = 1; r.control.set(50); r.run(100); r.amp.turnKnob(90); r.run(perStep ? 3300 : 2000); CHECK(r.amp.volume <= 60); }
+  // The reply to a change is lost, on an amp that can't be asked: the old level isn't shown or used any more
+  { Rig r(96, 30); r.learn(); r.amp.stopReplies = false; r.amp.mutedReplies = true; r.control.setFrom(30, 50); r.run(50); r.amp.mutedReplies = false; r.run(60000); CHECK(r.amp.volume == 50 && r.known() == -1); }
+  { Rig r(96, 30); r.learn(); r.amp.stopReplies = false; r.amp.mutedReplies = true; r.control.step(-1); r.run(50); r.amp.mutedReplies = false; r.run(10000); r.control.step(1); r.run(5000); CHECK(r.amp.volume <= 30); }
   // The reply to a large change is lost: "quieter" is still done, also as the rest of a drag
   { Rig r(96, 20); r.learn(); r.amp.mutedReplies = true; r.control.set(50); r.run(100); r.amp.mutedReplies = false; r.run(100); r.control.step(-1); r.run(5000); CHECK(r.amp.volume == 49); }
   { Rig r(96, 90); r.learn(); r.amp.mutedReplies = true; r.control.setFrom(90, 20); r.run(100); r.amp.mutedReplies = false; r.control.setFrom(20, 15); r.run(9000); CHECK(r.amp.volume == 15); }

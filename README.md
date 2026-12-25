@@ -27,7 +27,7 @@ Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 |---|---|
 | Waveshare ESP32-S3-Zero | Other ESP32 boards also work: change the pins in `config.h` |
 | MAX3232 RS232 module | **Required.** RS232 runs at about ±12 V and will destroy an ESP32 pin connected directly |
-| DB9 cable / connector | Goes to the amp's RS232 port |
+| DB9 cable / connector | Goes to the amp's RS232 port, which has pins: you need a *socket* (holes) at that end |
 
 ### Wiring (ESP32-S3-Zero)
 
@@ -35,19 +35,18 @@ Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 ESP32-S3-Zero    MAX3232 module          Azur 851A RS232 (DB9)
 3V3  ----------- VCC
 GND  ----------- GND  ------------------ pin 5 (GND)
-pin 6 (TX) ----- T1IN   T1OUT ---------- pin 3 (amp RX)
-pin 5 (RX) ----- R1OUT  R1IN  ---------- pin 2 (amp TX)
+pin 6 (TX) ----- T1IN   T1OUT ---------- pin 2 (amp RX)
+pin 5 (RX) ----- R1OUT  R1IN  ---------- pin 3 (amp TX)
 ```
 
 Pins "5" and "6" are on the left edge (USB-C at the top), just below 3V3, 1, 2, 3 and 4.
 Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on them.
 
-- The amp is wired like a PC peripheral: it talks to a PC through a straight-through cable.
-  If you see nothing arriving in the serial log, **swap pins 2 and 3** (or use a null-modem adapter).
-  That is the most common problem.
-- Many MAX3232 modules already have a DB9 connector. A module with a *socket* (holes) is usually wired like the amp, to be plugged
-  into a PC, so use a **null-modem** cable or adapter. For a module with a *plug* (pins), use a straight-through cable.
-  If it doesn't work, try the other one.
+- According to its service manual the amp is wired like a PC: it sends on pin 3 and receives on pin 2. This has not been tried on a
+  real amp yet. If nothing arrives in the serial log, **swap pins 2 and 3** (or add a null-modem adapter). That does no harm.
+- Many MAX3232 modules already have a DB9 connector. A module with a *socket* (holes) is usually made to be plugged into a PC, so it
+  plugs straight into the amp, or use a **straight-through** cable. A module with a *plug* (pins) is usually wired like a PC itself, so use
+  a **null-modem** cable with a socket at both ends. If it doesn't work, try the other kind.
 - Classic ESP32 DevKit: select "ESP32 Dev Module". It then uses GPIO16 (RX) and GPIO17 (TX) instead of pins 5 and 6.
 
 ## Software setup (Arduino IDE)
@@ -55,7 +54,8 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.3.6 or newer.
 2. Get this project with `git clone`, or download the ZIP and rename the unpacked folder from `Azur851A-ESP32-main` to
    `Azur851A-ESP32`: Arduino wants the folder and the sketch to have the same name. Open `Azur851A-ESP32.ino`.
-3. Check `config.h` for settings such as pins and `VOLUME_LIMIT`. Your WiFi details are not needed here, you enter them
+3. Check `config.h` for settings such as the pins. **Set `VOLUME_LIMIT` to 40** until you have done the checklist
+   [First use with your amp](#first-use-with-your-amp). Your WiFi details are not needed here, you enter them
    later in the web UI. Optional: copy `secrets.example.h` to `secrets.h` (git-ignored) to set the password
    for uploads over WiFi. Without one they are switched off.
 4. **Tools → Board → esp32 → Waveshare ESP32-S3-Zero**. Check these settings:
@@ -88,11 +88,12 @@ the WiFi section or, if you can't get in or forgot the password, hold the **BOOT
 ### First use with your amp
 
 The simulated amp in the tests is based on the protocol document, which leaves some things open. So check these once, in this
-order, with the serial log open on the page. Start with the volume low and no music. If something is different, don't use **+**
+order, with `VOLUME_LIMIT` at 40 and the serial log open on the page. Start with the volume low and no music. If something is different, don't use **+**
 or the slider until you know why.
 
-1. **Ping amp** is answered. If not, check the wiring.
-2. Turn the knob a step up and down: the volume on the page matches the amp's display.
+1. **Ping amp** is answered. If not, swap pins 2 and 3.
+2. The amp shows its volume in dB unless you change that: hold **Mode** on the amp to open its menu and switch **VOL DB** off, so that it shows
+   0 to 96 like the page. Turn the knob a step up and down: the volume on the page matches the amp's display.
 3. Send `#1,16,` with the raw command box. An answer like `#4,16,30` is best: the ESP32 can then always ask for the volume. Without
    it, it sometimes has to turn the volume down a step to find out.
 4. Press **−**: one step quieter. If nothing happens, or only sometimes, the amp may need more time between commands: change `TX_GAP_MS`
@@ -102,9 +103,12 @@ or the slider until you know why.
    values in `Azur851A::setMute()` before using the rest, because unmuting would then happen at the wrong moment too.
 7. While muted, press **−**. If that switches the sound back on, remember that the volume buttons also unmute your amp.
 8. Unmute, press **+** once, then hold it for a second: it goes up a few steps and stops when you let go.
-9. Put the amp in standby and switch it on again: the volume buttons still work.
-10. Stop the music and turn the knob just above `VOLUME_LIMIT`: the ESP32 turns it back down to
-    the limit, which is loud. **Turn the volume down again before you play music.**
+9. Press **Mute**, put the amp in standby and switch it on again: **Mute** and the volume buttons still work. If the page has Mute wrong,
+   press Mute on the amp's remote twice: the amp then reports it.
+10. Stop the music and turn the knob a few steps above 40: the ESP32 turns it back down to 40.
+11. Set `VOLUME_LIMIT` to the highest volume you want (it was 60) and upload again. **Turn the volume down before you play music.**
+12. The amp normally goes to standby by itself after 30 minutes without music. Check that it still does, and stays there: the ESP32
+    contacts it every few seconds, and the document doesn't say whether that keeps it awake.
 
 ### Status LED
 
@@ -137,7 +141,8 @@ try again. Without a password this is switched off, because anyone on your netwo
   volume stays where it is. One hold raises it by at most 30 steps. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
   above the limit: first a step down to see where it really is, then to the limit if it is still above it. It is set to 60 of 96;
   use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the amp or with the IR remote can go above
-  the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
+  the limit for a moment, and an ESP32 that is off or unplugged can't limit anything. An input that is set to **FIXED INP** in the amp's
+  menu has a fixed level: neither the volume controls nor the limit work there.
 - **Old volume levels are not trusted:** when the amp stops answering, for example because the cable is out, the ESP32 forgets the
   volume. A step or drag is worked out at the moment it is sent, from the last level the amp reported. If that report is more than
   half a second old, the ESP32 asks first, with a Volume Stop. An amp that never answers that is turned *down* a step to make it

@@ -46,4 +46,5 @@
 // ---- Safety ----
 // Highest volume (0..96) this project may set. If the amp is turned above this
 // level (from any source) the ESP32 pulls it back down. 96 = no limit.
+// Use 40 until you have done the checklist "First use with your amp" in README.md.
 #define VOLUME_LIMIT    60

@@ -46,6 +46,8 @@ struct Radio {
   void persistent(bool) {}
   void setAutoReconnect(bool) {}
   void setHostname(const char*) {}
+  bool sleeps = true;
+  bool setSleep(bool on) { sleeps = on; return true; }
   void setScanMethod(int) {}
   bool softAP(const char*, const char* p) { if (apBroken) return false; ap = true; apPassword = p; return true; }
   // The router ends the connection with a reason for which the library keeps its status

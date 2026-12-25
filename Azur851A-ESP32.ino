@@ -38,6 +38,15 @@ struct LogEntry {
 LogEntry logBuf[LOG_LINES];
 uint32_t logSeq = 0;  // entry with sequence number n lives at logBuf[(n - 1) % LOG_LINES]
 
+// ---- Wrong passwords, see guessesFrom() ----
+// The Arduino IDE declares every function above the first one in this file, so a type that
+// is used in such a declaration must come before that.
+struct Guesses {
+  IPAddress from;
+  uint8_t wrong = 0;  // 0 = not in use
+  uint32_t lastMs = 0;
+};
+
 // ---- Onboard RGB status LED ----
 //   yellow  connecting to WiFi        blue   access-point mode
 //   orange  WiFi connection lost      red    no reply from the amp
@@ -361,12 +370,6 @@ bool fromOurPage() {
 
 // Wrong passwords are counted per device, so that one that is guessing (or has an old
 // password) doesn't keep the others out. Remembers the last few devices.
-struct Guesses {
-  IPAddress from;
-  uint8_t wrong = 0;  // 0 = not in use
-  uint32_t lastMs = 0;
-};
-
 Guesses& guessesFrom(const IPAddress& address) {
   static Guesses list[8];
   Guesses* free = &list[0];
