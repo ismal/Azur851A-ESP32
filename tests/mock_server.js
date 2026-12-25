@@ -66,7 +66,7 @@ function command(p) {
     amp[c] = v; addLog(1, c + ' ' + v); addLog(0, c + ' ' + v);
   } else if (c === 'volume') {
     if (p.has('was') && (amp.noReply || amp.volume < 0 || amp.ramp || amp.volume !== +p.get('was')))
-      return [409, 'The volume has changed in the meantime, try again.'];
+      return [409, 'The volume was just changed, try again.'];
     setVolume(v);
   } else if (c === 'volstep') setVolume((amp.volume < 0 ? 20 : amp.volume) + v);
   else if (c === 'volup' || c === 'voldown') { ramp = c === 'volup' ? 1 : -1; rampEnds = Date.now() + 700; holdId = p.get('id'); }
@@ -103,7 +103,7 @@ function settings(route, p) {
     Object.assign(wifi, { trial: 'running', trialSsid: p.get('ssid'), trialError: '', connecting: true });
     setTimeout(() => {
       wifi.connecting = false;
-      if (pass === 'wrongpass') Object.assign(wifi, { trial: 'failed', trialError: 'Could not join. Check the password.' });
+      if (pass === 'wrongpass') Object.assign(wifi, { trial: 'failed', trialError: 'Could not join. Check the password. The network must use WPA2 or newer.' });
       else Object.assign(wifi, { trial: 'ok', connected: true, ssid: wifi.trialSsid, ip: '192.168.1.50' });
     }, 2500);
     return [200, 'OK'];

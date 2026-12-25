@@ -13,6 +13,12 @@ struct Amp {
   int volume = 30, ramp = 0, highest = 0, volumeUps = 0;
   bool unplugged = false;      // nothing gets through, in either direction
   bool mutedReplies = false;   // commands arrive, replies are lost
+  bool instantDown = false;    // Volume Down moves it a step at once, not only after a while
+  int msPerStep = 0;           // "go to level" moves gradually, 0 = jumps
+  bool passing = false;        // and reports the levels on the way
+  int target = -1;
+  bool silentAtZero = false;   // says nothing about Volume Down when it can't go lower
+  bool tellsStart = true;      // reports that the volume starts going down
   bool stopReplies = true;     // answers Volume Stop with its level
   bool rampReports = false;    // reports every level while ramping
   int losesFrames = 0;         // number of commands that get lost
@@ -23,7 +29,8 @@ struct Amp {
   std::deque<std::pair<uint32_t, std::string>> replies;
   std::function<void(int)> onSet;  // called before a "go to level" is carried out
 
-  Amp() { port.sink = [this](std::string f) { receive(f); }; }
+  static bool realistic;       // the default for instantDown, see main()
+  Amp() { instantDown = realistic; port.sink = [this](std::string f) { receive(f); }; }
 
   void say(const char* format, int value = 0) {
     char line[32];
@@ -32,21 +39,29 @@ struct Amp {
     if (replyDelay) replies.push_back({ fakeMs + replyDelay, line });
     else port.feed(line);
   }
-  void turnKnob(int level) { volume = level; say("#4,13,%02d\r", level); }
+  void turnKnob(int level) { target = -1; volume = level; say("#4,13,%02d\r", level); }
 
   void receive(const std::string& f) {
     if (unplugged) return;
     if (f != "#2,02,") got.push_back(f);
     if (losesFrames > 0) { losesFrames--; return; }
     if (losesStops > 0 && f == "#1,16,") { losesStops--; return; }
-    if (f.rfind("#1,13,", 0) == 0) { if (onSet) onSet(atoi(f.c_str() + 6)); volume = atoi(f.c_str() + 6); say("#4,13,%02d\r", volume); }
+    if (f.rfind("#1,13,", 0) == 0) { if (onSet) onSet(atoi(f.c_str() + 6)); ramp = 0; target = atoi(f.c_str() + 6); rampMs = fakeMs;
+      if (!msPerStep || target == volume) { volume = target; target = -1; say("#4,13,%02d\r", volume); } }
     else if (f == "#1,14,") { ramp = 1; volumeUps++; say("#4,14,\r"); }
-    else if (f == "#1,15,") { ramp = -1; say("#4,15,\r"); }
-    else if (f == "#1,16,") { bool was = ramp != 0; ramp = 0; if (was || stopReplies) say("#4,16,%02d\r", volume); }
+    else if (f == "#1,15,") { target = -1; if (silentAtZero && volume == 0) return; ramp = -1; rampMs = fakeMs; if (instantDown && volume > 0) volume--; if (tellsStart) say("#4,15,\r"); }
+    else if (f == "#1,16,") { bool was = ramp != 0 || target >= 0; ramp = 0; target = -1; if (was || stopReplies) say("#4,16,%02d\r", volume); }
     else if (f == "#2,02,") say("#3,02,1.0\r");
   }
   void tick() {
     while (!replies.empty() && (int32_t)(fakeMs - replies.front().first) >= 0) { port.feed(replies.front().second); replies.pop_front(); }
+    if (target >= 0 && fakeMs - rampMs >= (uint32_t)msPerStep) {
+      rampMs = fakeMs;
+      volume += target > volume ? 1 : -1;
+      const bool there = volume == target;
+      if (there) target = -1;
+      if (there || passing) say("#4,13,%02d\r", volume);
+    }
     if (ramp && fakeMs - rampMs >= 50) {
       rampMs = fakeMs;
       volume = constrain(volume + ramp, 0, 96);
@@ -55,6 +70,8 @@ struct Amp {
     if (volume > highest) highest = volume;
   }
 };
+
+bool Amp::realistic = false;
 
 struct Rig {
   Amp amp;
@@ -139,7 +156,7 @@ void testChangesElsewhere() {
     r.control.step(-1); r.run(500); CHECK(r.amp.volume == 9); }
   // The amp passes through the levels in between on its way down: - still goes lower
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
-    r.amp.say("#4,13,54\r"); r.run(20); r.control.step(-1); r.run(3000); CHECK(r.amp.volume == 9); }
+    r.amp.say("#4,13,54\r"); r.run(2000); r.control.step(-1); r.run(4000); CHECK(r.amp.volume == 9); }
   // A louder report than requested, and no confirmation: don't trust either
   { Rig r(96, 55); r.learn(); r.amp.mutedReplies = true; r.control.set(10); r.run(100); r.amp.mutedReplies = false;
     r.amp.say("#4,13,54\r"); r.run(2000); r.amp.highest = 10; r.control.step(-1); r.run(3000); CHECK(r.amp.highest == 10); }
@@ -314,6 +331,40 @@ void testStalls() {
   { Rig r; r.learn(); while (r.driver.inputUp()) {} r.control.step(-1); CHECK(!r.control.set(50)); CHECK(r.control.sendRaw("#1,13,50") == VolumeControl::BUSY); r.run(2000); CHECK(r.amp.volume == 29); }
 }
 
+// Findings of the full review: how the real amp may differ from the simulated one
+void testFullReview() {
+  // A step past the limit, taken back by the limiter, leaves nothing behind
+  { Rig r(60, 55); r.amp.instantDown = true; r.learn(); r.run(3000); r.amp.turnKnob(61); r.run(4000); CHECK(r.amp.volume == 60);
+    r.control.setFrom(60, 50); r.run(1500); CHECK(r.amp.volume == 50);
+    r.amp.turnKnob(61); r.run(4000); r.amp.turnKnob(59); r.run(60000); r.amp.highest = 59; r.control.step(-1); r.run(2000); CHECK(r.amp.volume == 58); CHECK(r.amp.highest == 59); }
+  // It moves gradually: don't stop it half way, whether it reports the levels in between or not
+  for (bool passing : { false, true }) for (bool known : { false, true }) for (int ms : { 10, 30, 50, passing ? 400 : 70 }) for (int to : { 10, 90 }) {
+    Rig r(96, to == 10 ? 55 : 30); if (known) r.learn(); r.amp.msPerStep = ms; r.amp.passing = passing; r.control.set(to); r.control.setMute(false); r.run(60000);
+    CHECK(r.amp.volume == to); CHECK(r.amp.got.back() == "#1,12,0"); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,16,") == 0); }
+  { Rig r(96, 40); r.learn(); r.amp.msPerStep = 60; for (int i = 0; i < 6; i++) { r.control.step(-1); r.run(150); } r.run(2000); CHECK(r.amp.volume == 34); }
+  // A volume change that was dropped keeps the amp muted: by the limiter, and by the knob
+  { Rig r(60, 55); r.learn(); r.run(2000); r.amp.turnKnob(70); r.run(30); r.control.setFrom(70, 10); r.control.setMute(false); r.run(4000);
+    CHECK(r.amp.volume == 60); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+  { Rig r(96, 50); r.learn(); r.amp.replyDelay = 100; r.control.setFrom(50, 45); r.run(20); r.control.setFrom(45, 10); r.control.setMute(false); r.amp.port.feed("#4,13,52\r"); r.run(4000); CHECK(r.amp.volume == 45);
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+  // Too late to do it, for example after the ESP32 was busy
+  { Rig r(96, 50); r.learn(); r.run(1000); r.control.setFrom(50, 10); r.control.setMute(false); r.run(4000, true); r.run(3000); CHECK(r.amp.volume == 50);
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); }
+  // At 0, with an amp that then answers nothing about the volume: + still works, a step at a time
+  { Rig r(96, 0); r.amp.stopReplies = false; r.amp.silentAtZero = true; r.run(3000);
+    for (int i = 0; i < 4; i++) { r.control.step(1); r.run(3500); } CHECK(r.amp.volume >= 1 && r.amp.volume <= 3); CHECK(r.amp.highest <= 3); }
+  { Rig r(96, 1); r.amp.stopReplies = false; r.amp.silentAtZero = true; r.amp.turnKnob(0); r.run(5000); r.control.step(1); r.run(4000); CHECK(r.amp.volume == 1); }
+  { Rig r(96, 0); r.amp.stopReplies = false; r.amp.silentAtZero = true; r.run(3000); for (int i = 0; i < 4; i++) { r.control.step(-1); r.run(3500); } CHECK(r.amp.volume == 0); }
+  // Doesn't say that it goes down, only where it stopped: that is not an answer to Volume Stop alone
+  { Rig r(96, 50); r.amp.stopReplies = false; r.amp.tellsStart = false; r.amp.turnKnob(50); r.run(3000); r.amp.got.clear();
+    for (int i = 0; i < 8; i++) { r.control.step(-1); r.run(1000); } CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,15,") <= 4); }
+  // Nor is someone turning the knob at that moment
+  { Rig r(96, 50); r.amp.stopReplies = false; r.run(3000); r.control.step(-1); r.run(100); r.amp.turnKnob(50); r.run(3000); r.amp.got.clear();
+    for (int i = 0; i < 8; i++) { r.control.step(-1); r.run(1000); } CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,15,") <= 4); }
+  // A command that has to go out now gets its turn, also while others keep coming
+  { Rig r; r.learn(); r.control.step(-1); for (int i = 0; i < 400 && r.amp.volume == 30; i++) { while (r.driver.inputUp()) {} r.run(1); } CHECK(r.amp.volume == 29); }
+}
+
 // Whatever happens at the amp, to the cable and on the phones, the volume never jumps up.
 // Without faults, no command may be louder than the amp really is at that very moment (or a
 // few steps louder, when someone asks for louder). With faults, the amp may have
@@ -325,13 +376,14 @@ void testAnything() {
     auto chance = [&](int oneIn) { return random() % oneIn == 0; };
     const bool faults = seed % 2, onlyQuieter = seed / 2 % 2, sets = seed % 5 == 0;
     Rig r(seed % 3 ? 96 : 60, 5 + random() % 50);
+    r.amp.msPerStep = seed % 11 == 0 ? 10 + random() % 60 : 0; r.amp.passing = seed % 2;
     r.amp.stopReplies = seed % 7 != 0;
     const int delay = seed % 4 < 2 ? 0 : random() % 120;  // the amp may take some time to answer
     const size_t unnoticed = !faults ? delay + 1 : (r.amp.stopReplies ? 700 : 2200) + delay;
     // Up to 3 taps, and undoing the step down that was needed to find out the level
     const int louder = (onlyQuieter ? 0 : 3) + (r.amp.stopReplies ? 0 : 1);
     std::map<int, uint32_t> asked;  // level -> when; it may have to wait in the queue, and for a stall
-    std::deque<int> recent;         // real levels of the last moments
+    std::deque<int> recent(1, r.amp.volume);  // real levels of the last moments
     r.amp.replyDelay = delay;
     r.driver.volumeStop(); r.run(400); r.amp.got.clear();
     r.amp.onSet = [&](int level) {
@@ -361,7 +413,7 @@ void testAnything() {
           if (chance(300)) r.amp.port.feed(chance(2) ? "#4,16,bad\r" : "#4,1");
         }
         if (chance(60)) r.control.step(onlyQuieter || chance(2) ? -1 : 1);
-        if (chance(150)) r.control.holdStart(onlyQuieter || chance(2) ? -1 : 1, 1 + random() % 2);
+        if (chance(150)) { const int direction = onlyQuieter || chance(2) ? -1 : 1, phone = 1 + random() % 2; r.control.holdStart(direction, phone); }
         if (chance(20)) r.control.holdKeepAlive(1 + random() % 2);
         if (chance(100)) r.control.holdEnd(1 + random() % 2);
         if (chance(80) && r.known() > 3) r.control.setFrom(r.known(), r.known() - random() % 3);
@@ -389,6 +441,7 @@ int inputs = 0, lastBalanced = -1;
 int logged = 0;
 
 void testReplies() {
+  inputs = logged = 0;
   { Rig r; r.learn(); r.amp.port.feed("#4,13,999\r#4,13,\r#4,13,3x\r#4,13\r#4,16,\r"); r.run(5); CHECK(r.driver.state().volume == 30); }
   // Noise is no sign of life
   { Rig r; for (const char* noise : { "#\r", "#zz\r", "#4\r", "#4,x\r", "#1,13,20\r", "#9,01,\r", "\xff\xfe\r",
@@ -413,6 +466,8 @@ void testReplies() {
 }
 
 int main() {
+  for (bool realistic : { false, true }) {
+  Amp::realistic = realistic;
   testTapsAndHolds();
   testLostConnection();
   testChangesElsewhere();
@@ -423,7 +478,9 @@ int main() {
   testConfirmedLevels();
   testLastMoment();
   testStalls();
-  testAnything();
+  testFullReview();
   testReplies();
+  }
+  testAnything();
   return finish("volume and driver");
 }

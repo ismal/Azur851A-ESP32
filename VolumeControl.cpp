@@ -25,6 +25,7 @@ bool VolumeControl::currentLevel(int& level) const {
 }
 
 void VolumeControl::handleReport(int level) {
+  nudgesMissed_ = 0;
   reportMs_ = millis();
   rising_ = level > lastLevel_;
   lastLevel_ = level;
@@ -33,12 +34,26 @@ void VolumeControl::handleReport(int level) {
     inFlight_ = false;
     return;
   }
-  // The amp may report the levels it passes on the way. Anything else is a change made
-  // at the amp or with the IR remote.
-  const bool onTheWay = from_ >= 0 && level >= (from_ < sent_ ? from_ : sent_) && level <= (from_ < sent_ ? sent_ : from_);
-  if (onTheWay) return;
+  // The amp may report the levels it passes on the way: then give it time to get there.
+  // Anything else is a change made at the amp or with the IR remote.
+  const bool onTheWay = from_ < 0 || (level >= (from_ < sent_ ? from_ : sent_) && level <= (from_ < sent_ ? sent_ : from_));
+  if (onTheWay) {
+    if (level != from_) sentMs_ = millis();
+    from_ = level;
+    return;
+  }
   elsewhere_ = true;
-  wantSet_ = false;
+  if (wantSet_) {
+    wantSet_ = false;
+    failed();
+  }
+}
+
+// How long the amp may take to go from this level to the one that was sent. Asking for the
+// level too early would stop it half way, because that is done with a Volume Stop.
+uint32_t VolumeControl::replyTime(int from) const {
+  const int steps = from < 0 ? (sent_ > 48 ? sent_ : 96 - sent_) : abs(sent_ - from);
+  return REPLY_MS + steps * REPLY_STEP_MS;
 }
 
 // The remembered level may be louder than the real one, so don't build on it.
@@ -59,6 +74,7 @@ bool VolumeControl::learn() {
   learn_ = LEARN_STOP;
   learnMs_ = millis();
   learnReports_ = s.volumeReports;
+  learnIdleStops_ = s.idleStops;
   learnPongs_ = s.pongs;
   pongMs_ = 0;
   relearn_ = false;
@@ -94,7 +110,12 @@ void VolumeControl::learnLoop() {
   }
 
   if (known(level) && (learn_ == LEARN_STOP ? s.volumeReports != learnReports_ : s.stopReports != learnStops_)) {
-    stopMissed_ = learn_ == LEARN_NUDGE;  // if so, Volume Stop still gets one chance next time
+    // If it had to be turned down because Volume Stop wasn't answered, stopMissed_ stays set.
+    // (The limiter also turns it down, but didn't ask first: that says nothing.)
+    if (learn_ == LEARN_STOP) {
+      stopMissed_ = false;
+      if (s.idleStops != learnIdleStops_) answersStop_ = true;
+    }
     learn_ = LEARN_NO;
   } else if (learn_ == LEARN_STOP && pongMs_ && (int32_t)since(pongMs_) > (int32_t)STOP_REPLY_MS) {
     // No level. Not even the last one can be trusted now. If nobody is waiting for it
@@ -104,11 +125,15 @@ void VolumeControl::learnLoop() {
   } else if (learn_ == LEARN_NUDGE && !stoppedAgain_ && since(learnMs_) > STOP_REPLY_MS) {
     stoppedAgain_ = amp_.volumeStopNow();
   } else if (since(learnMs_) > REPLY_MS) {  // no answer, give up
+    // An amp that is at 0 can't go down, and may not say anything then. Going to 1 gets it
+    // out of there. If it wasn't at 0 after all, that only makes it quieter.
+    const bool atZero = learn_ == LEARN_NUDGE && (nudgedFrom_ == 0 || ++nudgesMissed_ >= 2);
+    const bool up = wantSteps_ > 0 || holdDirection_ > 0;
     learn_ = LEARN_NO;
     forget();
     drop();
     failed();
-    amp_.volumeStop();
+    if (!atZero || !up || !set(1)) amp_.volumeStop();
   }
 }
 
@@ -140,7 +165,7 @@ void VolumeControl::changeLoop() {
   if (learn_ != LEARN_NO || inFlight_ || !(wantSet_ || wantSteps_ || holdStep)) return;
 
   int level;
-  if (!known(level) || since(amp_.state().volumeMs) > (stopMissed_ && !amp_.state().answersStop ? NUDGE_VERIFY_MS : VERIFY_MS)) {
+  if (!known(level) || since(amp_.state().volumeMs) > (stopMissed_ && !answersStop_ ? NUDGE_VERIFY_MS : VERIFY_MS)) {
     learn();
     return;
   }
@@ -245,6 +270,7 @@ void VolumeControl::limitLoop() {
     learn_ = LEARN_NO;
   }
   if (!limiting_ || learn_ != LEARN_NO) return;
+  if (wantSet_ || wantSteps_) failed();
   drop();
 
   if (certain && limitNudges_ > 0 && level <= limit_) {
@@ -287,7 +313,7 @@ void VolumeControl::loop() {
   }
   wasLost_ = s.noReply;
 
-  if (inFlight_ && since(sentMs_) > REPLY_MS) {
+  if (inFlight_ && since(sentMs_) > replyTime(from_)) {
     inFlight_ = false;
     // Not confirmed. That is normal for the level the amp was already at. Otherwise
     // find out what the level is now.
@@ -303,6 +329,8 @@ void VolumeControl::loop() {
   learnLoop();
   limitLoop();
   changeLoop();
+  // Only the change that needed the level may undo the step down, not a later one.
+  if (learn_ == LEARN_NO && !wanted()) nudgedFrom_ = -1;
   unmuteLoop();
 }
 

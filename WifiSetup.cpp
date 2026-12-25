@@ -8,6 +8,7 @@ static const uint32_t RETRY_MS     = 30000;  // pause between attempts while the
 static const uint32_t AP_LINGER_MS = 60000;  // keep the AP after a successful setup so the page can show the new address
 static const uint32_t AP_RETRY_MS  = 5000;   // pause before trying to start the AP again
 static const uint32_t STABLE_MS    = 1000;   // a connection counts after this long, see loop()
+static const uint32_t AP_IDLE_MS   = 300000; // a device on the AP that doesn't use the page for this long doesn't count
 static const uint32_t REPLY_MS     = 500;    // let the HTTP reply out before the network changes
 
 // SSIDs may be UTF-8, so bytes above 0x7E pass through unchanged.
@@ -94,6 +95,7 @@ void WifiSetup::begin() {
   WiFi.persistent(false);         // this class remembers the network itself
   WiFi.setAutoReconnect(false);   // and reconnects itself
   WiFi.setHostname(HOSTNAME);
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);  // with several routers or repeaters: use the strongest
   if (ssid_.length()) startAttempt(ssid_, password_);
   else startAp();
 }
@@ -101,10 +103,10 @@ void WifiSetup::begin() {
 void WifiSetup::startAp() {
   apStopPending_ = false;
   apWanted_ = true;
-  if (apOn_ && apInUse_ == apPassword_) return;
+  if (apOn_ && apRunning_ == apPassword_) return;
   if (apOn_) WiFi.softAPdisconnect(true);  // restart it with the new password
   apTriedMs_ = millis();
-  apInUse_ = apPassword_;
+  apRunning_ = apPassword_;
   apOn_ = WiFi.softAP(AP_SSID, apPassword_.c_str());
   Serial.printf("Access point '%s' %s, open http://%s\n", AP_SSID, apOn_ ? "started" : "FAILED",
                 WiFi.softAPIP().toString().c_str());
@@ -160,7 +162,7 @@ void WifiSetup::onAttemptFailed() {
   if (trial_ == TRIAL_RUNNING) {
     trial_ = TRIAL_FAILED;
     trialError_ = notFound ? "Network not found. It must be a 2.4 GHz network in range."
-                           : "Could not join. Check the password.";
+                           : "Could not join. Check the password. The network must use WPA2 or newer.";
     if (ssid_.length() && !apOn_) {  // go back to the network that worked before
       startAttempt(ssid_, password_);
       return;
@@ -169,9 +171,24 @@ void WifiSetup::onAttemptFailed() {
   startAp();
 }
 
+// Joining a network can move the access point to another channel, which cuts off its users.
+// A phone that joined by itself and lies somewhere doesn't count, or this device would stay
+// off your network for as long as the phone is there.
+bool WifiSetup::apInUse() {
+  if (millis() - stationsMs_ >= 1000) {
+    stationsMs_ = millis();
+    const int n = WiFi.softAPgetStationNum();
+    if (n > stations_) usedMs_ = millis();  // someone who may be about to open the page
+    stations_ = n;
+  }
+  return stations_ > 0 && millis() - usedMs_ < AP_IDLE_MS;
+}
+
 void WifiSetup::loop() {
   const uint32_t now = millis();
-  const bool up = WiFi.status() == WL_CONNECTED;
+  // The status alone is not enough: it stays "connected" when the router ends the
+  // connection with reason "auth expire".
+  const bool up = WiFi.status() == WL_CONNECTED && gotAddress_;
 
   if (trialPending_ && now - actionMs_ > REPLY_MS) {
     trialPending_ = false;
@@ -191,7 +208,8 @@ void WifiSetup::loop() {
     // Disconnecting takes a moment, in which the status and even a late message can still
     // be about the previous connection. With the same network and a new, wrong password
     // that would look like success, so the connection must also last.
-    const bool joined = up && gotAddress_ && WiFi.SSID() == trySsid_;
+    // (A name of 32 bytes comes back with the password stuck to it.)
+    const bool joined = up && WiFi.SSID().substring(0, 32) == trySsid_;
     if (!joined) downMs_ = millis();
     if (joined && millis() - downMs_ > STABLE_MS) onJoined();
     else if (now - attemptMs_ > ATTEMPT_MS) onAttemptFailed();
@@ -205,9 +223,8 @@ void WifiSetup::loop() {
       if (trial_ == TRIAL_OK) trial_ = TRIAL_NONE;  // no longer true
       startAttempt(ssid_, password_);
     }
-  } else if (ssid_.length() && now - attemptMs_ > RETRY_MS && WiFi.softAPgetStationNum() == 0 &&
+  } else if (ssid_.length() && now - attemptMs_ > RETRY_MS && !apInUse() &&
              WiFi.scanComplete() != WIFI_SCAN_RUNNING) {
-    // Joining can move the AP to another channel, so only retry while nobody is using it.
     startAttempt(ssid_, password_);
   }
 
@@ -259,7 +276,7 @@ String WifiSetup::stateJson() const {
   o += ",\"apSsid\":";
   jsonText(o, AP_SSID);
   o += ",\"apOld\":";      // still open with the previous password, until it stops
-  o += apOn_ && apStopPending_ && apInUse_ != apPassword_ ? "true" : "false";
+  o += apOn_ && apStopPending_ && apRunning_ != apPassword_ ? "true" : "false";
   o += ",\"apDefault\":";
   o += apPassword_ == DEFAULT_AP_PASSWORD ? "true" : "false";
   o += ",\"unsaved\":";

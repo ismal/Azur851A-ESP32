@@ -1,5 +1,6 @@
 // Tests the web requests, by running the whole sketch with simulated hardware.
 #include "testing.h"
+#include <algorithm>
 #include "sketch.inc"
 
 std::vector<std::string> sent;  // what the amp received
@@ -16,8 +17,9 @@ void ampReceives(const std::string& f) {
 }
 void run(int ms) { for (int i = 0; i < ms; i++) { fakeMs++; WiFi.tick(); loop(); } }
 
+int sender = 1;  // which device sends the requests
 int request(const char* route, Fields args, Fields headers = {}, const char* host = "azur851a.local") {
-  server.args = args; server.headers = headers; server.host = host; server.code = 0; server.text = "";
+  server.args = args; server.headers = headers; server.host = host; server.sender.ip.id = sender; server.code = 0; server.text = "";
   server.routes.at(route)();
   return server.code;
 }
@@ -59,6 +61,9 @@ void testValues() {
 }
 
 void testVolume() {
+  // A tap works from what the amp said just now, in the same round of loop()
+  CHECK(command({ { "c", "volume" }, { "v", "50" } }) == 200); run(150); CHECK(command({ { "c", "volstep" }, { "v", "-1" } }) == 200); int highest = 0;
+  Serial1.feed("#4,13,10\r"); ampVolume = 10; for (int i = 0; i < 300; i++) { run(1); highest = std::max(highest, ampVolume); } CHECK(ampVolume == 9 && highest <= 10);
   CHECK(command({ { "c", "volume" }, { "v", "30" } }) == 200); run(300); CHECK(!state("\"volTarget\":-1"));
   // A change that starts from an old level is refused
   CHECK(command({ { "c", "volume" }, { "v", "31" }, { "was", "30" } }) == 200); run(300);
@@ -109,6 +114,11 @@ void testSettingsPassword() {
   CHECK(admin("POST /api/wifi/unlock", right) == 200);
   // Guessing: after five wrong ones even the right one has to wait
   for (int i = 0; i < 5; i++) CHECK(admin(routes[i], wrong) == 401);
+  CHECK(admin("POST /api/wifi/unlock", right) == 429);
+  // Only for the device that did it, also when there are many of those
+  sender = 2; CHECK(admin("POST /api/wifi/unlock", right) == 200);
+  for (sender = 3; sender < 12; sender++) CHECK(admin("POST /api/wifi/unlock", wrong) == 401);
+  CHECK(admin("POST /api/wifi/unlock", right) == 200); sender = 1; for (int i = 0; i < 5; i++) admin("POST /api/wifi/unlock", wrong);
   CHECK(admin("POST /api/wifi/unlock", right) == 429); run(61000); CHECK(admin("POST /api/wifi/unlock", right) == 200);
   CHECK(request("GET /api/wifi", {}) == 200); CHECK(server.text.find(DEFAULT_AP_PASSWORD) == std::string::npos);
   // A new password takes over at once
@@ -119,7 +129,7 @@ void testSettingsPassword() {
 void testFactoryReset() {
   Fields key = { { "key", "my own password" } };
   flash.broken = true; CHECK(admin("POST /api/factory-reset", key) == 500); CHECK(ESP.restarts == 0); flash.broken = false;
-  CHECK(admin("POST /api/factory-reset", key) == 200); CHECK(ESP.restarts == 1); CHECK(flash.data.empty());
+  CHECK(admin("POST /api/factory-reset", key) == 200); CHECK(ESP.restarts == 1); CHECK(flash.data.empty()); CHECK(sent.back() == "#1,16,");
   // The BOOT button works without any password, after 10 seconds
   flash.data["net/appass"] = "forgotten"; buttonLevel = LOW; run(9000); CHECK(ESP.restarts == 1); run(1500); buttonLevel = HIGH;
   CHECK(ESP.restarts >= 2 && flash.data.empty());
@@ -127,7 +137,8 @@ void testFactoryReset() {
 
 int main() {
   Serial1.sink = ampReceives;
-  setup(); run(500);
+  Serial1.out = "#1,1";  // a command that was cut off by a reset
+  setup(); CHECK(!sent.empty() && sent.size() >= 2 && sent[1] == "#1,16,"); run(500);
   testWhoMayAsk();
   testValues();
   testVolume();

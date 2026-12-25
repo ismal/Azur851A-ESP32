@@ -10,6 +10,8 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <style>
 :root{--bg:#111316;--card:#1b1e23;--line:#2a2e35;--fg:#e8e8e8;--dim:#8a9099;--acc:#4ea1ff;--on:#3ccf6e;--warn:#ff5f56}
 *{box-sizing:border-box}
+html{scroll-padding:12px 0 calc(150px + env(safe-area-inset-bottom))}  /* keep the focused control clear of the volume bar */
+a{color:var(--acc)}
 body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 main{max-width:720px;margin:0 auto;padding:12px 12px calc(170px + env(safe-area-inset-bottom))}
 header{display:flex;align-items:center;gap:10px;padding:6px 0 12px}
@@ -41,11 +43,13 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
   #bar>div{grid-template-columns:4.6rem 1fr 19rem;gap:16px}
   #volB{grid-column:auto}
   main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
+  html{scroll-padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+  #toast{bottom:calc(92px + env(safe-area-inset-bottom))}
 }
 /* Don't cover the field being typed in when the phone's keyboard is open */
 @media(pointer:coarse){body:has(input[type=text]:focus,input[type=password]:focus) #bar{display:none}}
-input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}
-#volS{touch-action:pan-y}
+input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-action:pan-y}
+#bar button{touch-action:none}  /* a finger may move a little during a tap or hold */
 .slider{display:grid;grid-template-columns:62px 1fr 34px 52px;gap:8px;align-items:center;margin:6px 0}
 .val{text-align:right;font-variant-numeric:tabular-nums}
 .big{flex:1;font-size:1.5rem;min-height:60px;padding:8px}
@@ -58,7 +62,7 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc)}
 .standby .ctl{opacity:.7}
 /* WiFi stays readable: during setup the phone often drops off for a moment */
 .offline main>:not(header,#wifiC),.offline #power,.offline #bar>div{opacity:.4;filter:grayscale(1)}
-#toast{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
+#toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 #toast:empty{display:none}
 #wList .active .hint{color:inherit}
 #err{display:none;background:#3a1715;border-color:var(--warn)}
@@ -81,7 +85,8 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 .danger{background:#3a1715;border-color:var(--warn)}
 #wifiC form{display:grid;gap:8px;margin-top:10px}
 #wifiC form label{display:grid;gap:4px;font-size:.9rem}
-#wifiC form label.check{display:flex;align-items:center;gap:8px}
+#wifiC form label.check{display:flex;align-items:center;gap:10px;min-height:44px}
+.check input{width:22px;height:22px;margin:0;accent-color:var(--acc)}
 #wifiC p{margin:10px 0}
 #wList{display:grid;gap:6px;margin-top:10px}
 #wList button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
@@ -179,6 +184,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 
 <div id="bar"><div class="ctl">
   <div class="vol" id="vol">&ndash;</div>
+  <span class="hint" id="volHint" hidden>Tap &minus; or + to find out the volume</span>
   <input type="range" id="volS" min="0" max="96" value="0" disabled aria-label="Volume">
   <div id="volB">
     <button class="big" id="volDn" aria-label="Volume down" title="Tap for one step, hold to keep going">&minus;</button>
@@ -223,7 +229,7 @@ function post(c,p={}){
     if(last&&last.c===c&&LATEST.includes(c)){last.done(null);last.p={...p,was:last.p.was};last.done=done;}
     else{
       if(c==='volstep'){
-        for(let i=queue.length;i--;)if(tooOld(queue[i]))skip(queue.splice(i,1)[0]);
+        for(let i=queue.length;i--;)if(tooOld(queue[i]))skip(queue.splice(i,1)[0],i);
         const before=queue[queue.length-1];
         if(before&&before.c===c&&before.p.v!==p.v){queue.pop();before.done(null);return done(null);}  // one up, one down
         if(queue.filter(m=>m.c===c).length>=3){toast('Slow connection. Some taps were skipped.');return done(false);}
@@ -236,8 +242,17 @@ function post(c,p={}){
   });
 }
 const tooOld=m=>m.c==='volstep'&&Date.now()-m.t>1000;
-function skip(m){toast('Slow connection. Some taps were skipped.');m.done(false);}
-function dropQueued(...names){for(let i=queue.length;i--;)if(names.includes(queue[i].c))queue.splice(i,1)[0].done(false);}
+function skip(m,at=0){toast('Slow connection. Some taps were skipped.');m.done(false);staysMuted(at);}
+// Someone who turns the volume down and then unmutes doesn't want to unmute at the old
+// volume. So if the change doesn't happen, forget the unmute that was waiting behind it.
+function staysMuted(at){
+  for(let i=queue.length;i-->at;)if(queue[i].c==='mute'&&queue[i].p.v===0){
+    queue.splice(i,1)[0].done(false);toast('Not unmuted, because the volume change before it didn\u2019t work.');
+  }
+}
+function dropQueued(...names){
+  for(let i=queue.length;i--;)if(names.includes(queue[i].c)){queue.splice(i,1)[0].done(false);staysMuted(i);}
+}
 async function pump(){
   sending=true;
   while(queue.length){
@@ -248,6 +263,8 @@ async function pump(){
       ok=r.ok;if(!ok)toast(r.text);
       // The rest of a refused drag assumes that this change was made: cancel it too.
       if(!ok&&m.c==='volume')dropQueued('volume');
+      if(!ok&&VOLUME.includes(m.c))staysMuted(0);
+      if(ok&&m.c==='volstep'&&!queue.length)poll();  // a drag may follow: that starts from the new level
     }catch(e){
       toast('No answer from the ESP32. That tap may not have worked.');
       queue.splice(0).forEach(x=>x.c==='volstop'?queue.push(x):x.done(false));
@@ -292,10 +309,21 @@ $('bal').onclick=()=>{
 // switches back instead of asking for the same again. Until the amp has reported a
 // setting at all, taps alternate between on and off.
 const TOGGLES=['power','mute','tape','direct'],asked={};
-TOGGLES.forEach(k=>$(k).onclick=async()=>{
+async function toggle(k){
   const now=asked[k]?asked[k].v:S[k],mine=asked[k]={v:now===1?0:1,t:Date.now()};
   if(await post(k,{v:mine.v})===false&&asked[k]===mine)delete asked[k];
-});
+}
+TOGGLES.forEach(k=>$(k).onclick=()=>toggle(k));
+// A browser doesn't count it as a click if the finger moved. For Mute it should count.
+(()=>{
+  const b=$('mute');let done=0;
+  b.onclick=()=>{if(Date.now()-done>700)toggle('mute');};
+  b.addEventListener('pointerup',e=>{
+    const r=b.getBoundingClientRect();
+    if(e.pointerType!=='touch'||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)return;
+    done=Date.now();toggle('mute');
+  });
+})();
 document.querySelectorAll('#spk button').forEach(b=>b.onclick=()=>post('speakers',{v:b.dataset.v}));
 document.querySelectorAll('#lcd button').forEach(b=>b.onclick=()=>post('lcd',{v:b.dataset.v}));
 document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>{
@@ -303,50 +331,61 @@ document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>{
   post(c,{v:c==='balance'?8:15});
 });
 
-function slider(id,valId,cmd,fmt){
-  const s=$(id);
-  s.addEventListener('input',()=>{
-    editing[id]=Date.now();$(valId).textContent=fmt(+s.value);s.setAttribute('aria-valuetext',fmt(+s.value));
-    post(cmd,{v:s.value});
-  });
-}
-slider('bassS','bassV','bass',fmtTone);
-slider('trebS','trebV','treble',fmtTone);
-slider('balS','balV','balance',fmtBal);
-
-// Volume slider: moves by the distance dragged, from the current level. Touching
-// the track does nothing, so a stray tap can't make the volume jump. Each change says
-// which level it started from ("was"), so the ESP32 can refuse it if that is no longer true.
-let dropDrag=()=>{};
-(()=>{
-  const s=$('volS');let g=null,cur=0,ended=0;
-  const change=v=>{
+// All sliders move by the distance dragged, from the current value. Touching the track does
+// nothing, so a stray tap or scrolling the page can't make the volume or the tone jump.
+//   shown()        the value that the ESP32 reported, or less than 0
+//   change(v,was)  sends a new value
+// Returns a function that ends a drag, and tells if there was one.
+function dragSlider(id,shown,change){
+  const s=$(id);let g=null,cur=+s.value,ended=0,rise=0,riseT=0;
+  const latest=()=>{const v=shown();return v>=0&&!busy(id)?v:cur;};
+  const set=v=>{
     v=Math.max(0,Math.min(+s.max,v));if(v===cur)return;
-    const was=cur;
-    cur=v;editing.volS=Date.now();$('vol').textContent=fmtVol(v);
-    post('volume',{v,was}).then(ok=>{if(ok===false)dropDrag();});
+    const was=cur;cur=v;editing[id]=Date.now();change(v,was);
   };
-  dropDrag=()=>{g=null;ended=Date.now();editing.volS=0;};
   s.addEventListener('pointerdown',e=>{
     if(g||!e.isPrimary||e.button||s.disabled)return;
-    cur=+s.value;g={id:e.pointerId,x:e.clientX,from:cur};s.setPointerCapture(e.pointerId);
+    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY};s.setPointerCapture(e.pointerId);
   });
   s.addEventListener('pointermove',e=>{
     if(!g||e.pointerId!==g.id)return;
-    change(Math.round(g.from+(e.clientX-g.x)*s.max/(s.clientWidth-16)));s.value=cur;
+    if(g.from===undefined){
+      // A finger first has to show that it isn't scrolling the page
+      const dx=Math.abs(e.clientX-g.x),dy=Math.abs(e.clientY-g.y);
+      if(e.pointerType==='touch'){if(dx<8||dx<dy)return;g.x=e.clientX;}
+      g.from=cur=latest();
+    }
+    set(Math.round(g.from+(e.clientX-g.x)*s.max/(s.clientWidth-16)));s.value=cur;
   });
   const end=e=>{if(g&&e.pointerId===g.id){g=null;ended=Date.now();s.value=cur;}};
   ['pointerup','pointercancel','lostpointercapture'].forEach(n=>s.addEventListener(n,end));
-  // The browser's own idea of the position: overruled while touching, otherwise
-  // (keyboard, screen reader) accepted in small steps only.
+  // The browser's own idea of the position: overruled while touching, otherwise (keyboard,
+  // screen reader) accepted in small steps only, and up by at most 30 for a key that is held.
   s.addEventListener('input',()=>{
     if(!g&&!s.disabled&&Date.now()-ended>700){
-      const shown=S.volTarget>=0&&!busy('volS')?S.volTarget:cur;
-      cur=shown;if(Math.abs(s.value-shown)<=10)change(+s.value);
+      cur=latest();if(Date.now()-riseT>400)rise=0;
+      const up=s.value-cur;riseT=Date.now();
+      if(Math.abs(up)<=10&&(up<0||(rise+=up)<=30))set(+s.value);
     }
     s.value=cur;
   });
-})();
+  return ()=>{const active=!!g;g=null;ended=Date.now();editing[id]=0;return active;};
+}
+function toneSlider(id,valId,cmd,fmt){
+  dragSlider(id,()=>S[cmd],v=>{
+    $(valId).textContent=fmt(v);$(id).setAttribute('aria-valuetext',fmt(v));post(cmd,{v});
+  });
+}
+toneSlider('bassS','bassV','bass',fmtTone);
+toneSlider('trebS','trebV','treble',fmtTone);
+toneSlider('balS','balV','balance',fmtBal);
+
+// Each volume change says which level it started from ("was"), so the ESP32 can refuse it
+// if that is no longer true.
+const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
+  $('vol').textContent=fmtVol(v);
+  post('volume',{v,was}).then(ok=>{if(ok===false)dropDrag();});
+});
 
 // Volume buttons: tap = one step, hold = keep stepping. The ESP32 does the
 // stepping and stops when the keep-alives stop.
@@ -376,7 +415,7 @@ function volButton(button,dir){
     else{
       // A start that is still waiting must not go out after the button was released.
       const i=queue.findIndex(m=>m.c===start);
-      if(i>=0)queue.splice(i,1)[0].done(false);
+      if(i>=0){queue.splice(i,1)[0].done(false);staysMuted(i);}
       else post('volstop',{id});
     }
   };
@@ -399,7 +438,9 @@ for(let i=1;i<=8;i++){
   t.onkeydown=e=>{if(e.key==='Enter')b.click();};
   b.onclick=async()=>{
     const n=t.value.trim();
-    if(await post('name',{i,n})&&t.value.trim()===n)t.edited=false;
+    if(!await post('name',{i,n}))return;
+    if(t.value.trim()===n)t.edited=false;
+    t.blur();b.textContent='Saved';setTimeout(()=>b.textContent='Save',2000);
   };
   row.append(t,b);$('names').append(l,row);
 }
@@ -412,8 +453,16 @@ $('logC').ontoggle=()=>{$('log').scrollTop=$('log').scrollHeight;};
 // WiFi setup
 let W={},wPrevTrial='',wKey='',scanning=false,picked={};  // wKey: the password, once it was accepted
 const wReq=(path,body)=>req(path,{method:body?'POST':'GET',headers:{'X-Azur851A':'1'},body:body&&form({key:wKey,...body})});
-function wMsg(text,cls=''){const m=$('wMsg');if(m.textContent!==text)m.textContent=text;m.className=cls;}
-function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;}
+// Messages appear right below the button that was pressed, and are scrolled into view.
+let wUsed=false;
+function wPlace(e,used=true){e.after($('wMsg'));wUsed=used;}
+function wMsg(text,cls=''){
+  const m=$('wMsg');if(m.textContent===text&&m.className===cls)return;
+  m.textContent=text;m.className=cls;
+  if(text&&wUsed)m.scrollIntoView({block:'nearest'});
+}
+function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;wPlace($('wInfo'),!key);}
+document.querySelectorAll('#wAll details').forEach(d=>d.addEventListener('toggle',()=>{if(!d.open&&d.contains($('wMsg')))wPlace($('wInfo'),false);}));
 // Returns the reply, or nothing after showing what went wrong.
 async function wPost(path,body={}){
   try{
@@ -432,10 +481,9 @@ function wRender(j){
   const rows=[['Network',j.connected?j.ssid:j.ssid?j.ssid+' (not connected)':'Not set up']];
   if(j.connected)rows.push(['Address','http://'+j.ip],['Name','http://'+j.host+'.local']);
   rows.push([j.apSsid,(j.ap?'On':'Off')+(j.apOld?', old password until it switches off':j.apDefault?', default password':'')]);
-  const info=$('wInfo');info.textContent='';
-  rows.forEach(([k,v])=>{const a=document.createElement('span');a.textContent=k;const b=document.createElement('span');b.textContent=v;info.append(a,b);});
+  fillRows($('wInfo'),rows);
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
-  $('wGo').disabled=j.trial==='running';$('wScan').disabled=scanning||j.trial==='running';
+  $('wGo').disabled=j.trial==='running';setText($('wGo'),j.trial==='running'?'Connecting\u2026':'Connect');$('wScan').disabled=scanning||j.trial==='running';
   $('wWarn').hidden=!j.apDefault;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment.');
@@ -452,13 +500,14 @@ async function wPoll(){
 }
 $('wScan').onclick=async()=>{
   if(scanning)return;
+  wMsg('');wPlace($('wScan'));let started=false;
   const b=$('wScan'),list=$('wList');scanning=b.disabled=true;b.textContent='Searching\u2026';list.textContent='';
   let j=null;
   for(let i=0;i<15;i++){
     try{
-      const r=await wReq('/api/wifi/scan',i?{}:{start:1});
+      const r=await wReq('/api/wifi/scan',started?{}:{start:1});
       if(!r.ok){if(r.status===401)wLock('');wMsg(r.text,'bad');j=null;break;}
-      j=JSON.parse(r.text);if(!j.scanning)break;
+      started=true;j=JSON.parse(r.text);if(!j.scanning)break;
     }catch(e){}
     await new Promise(r=>setTimeout(r,1000));
   }
@@ -478,17 +527,18 @@ $('wScan').onclick=async()=>{
 };
 $('wSsid').oninput=()=>picked={};
 $('wF').onsubmit=async e=>{
-  e.preventDefault();wPrevTrial='';
+  e.preventDefault();unfocus();wPlace($('wF'));
   const typed=$('wSsid').value,ssid=typed===picked.shown?picked.name:typed;
-  if(await wPost('/api/wifi/connect',{ssid,pass:$('wPass').value}))wPoll();
+  if(await wPost('/api/wifi/connect',{ssid,pass:$('wPass').value})){wPrevTrial='';wPoll();}  // until now the result was that of an earlier try
 };
 $('apF').onsubmit=async e=>{
-  e.preventDefault();
+  e.preventDefault();unfocus();wPlace($('apF'));
   const key=$('apPass').value;
   if(await wPost('/api/wifi/ap',{pass:key})){wKey=key;$('apPass').value='';await wPoll();wMsg('Password saved. '+(W.apOld?W.apSsid+' still uses the old one until it switches off in a minute.':'If this device is on '+W.apSsid+', rejoin with the new password.'),'good');}
 };
 $('fReset').onclick=async()=>{
   if(!confirm('Erase the WiFi network, the '+W.apSsid+' password and all input names?'))return;
+  wPlace($('fReset'));
   if(await wPost('/api/factory-reset',{confirm:1})){wMsg('Reset done. Join the '+W.apSsid+' network with the default password and open http://192.168.4.1','good');}
 };
 document.querySelectorAll('[data-show]').forEach(c=>c.onchange=()=>{$(c.dataset.show).type=c.checked?'text':'password';});
@@ -500,13 +550,29 @@ function setSlider(id,valId,v,fmt){
   if(v>=0)$(id).value=v;
   $(valId).textContent=fmt(v);$(id).setAttribute('aria-valuetext',v<0?'unknown':fmt(v));
 }
+function unfocus(){const e=document.activeElement;if(e&&e.blur)e.blur();}  // brings the volume bar back after typing
 function setText(e,s){if(e.textContent!==s)e.textContent=s;}  // no repeated announcements
+// Only touches what changed, so that text can be selected and copied.
+function fillRows(e,rows){
+  const link=v=>v.startsWith('http://');
+  if(e.children.length!==rows.length*2||rows.some(([,v],i)=>!!e.children[i*2+1].href!==link(v))){
+    e.textContent='';
+    rows.forEach(([,v])=>e.append(document.createElement('span'),document.createElement(link(v)?'a':'span')));
+  }
+  rows.forEach(([k,v],i)=>{
+    const value=e.children[i*2+1];
+    setText(e.children[i*2],k);setText(value,v);if(link(v)&&value.getAttribute('href')!==v)value.href=v;
+  });
+}
 function press(e,on){e.classList.toggle('active',on);e.setAttribute('aria-pressed',on);}
 function seg(id,v){document.querySelectorAll('#'+id+' button').forEach(b=>press(b,+b.dataset.v===v));}
 
 // Only drag from a level that is certain, not from an old or changing one.
 function volUsable(yes){
-  if(!yes){if(!$('volS').disabled)dropDrag();dropQueued('volume');}
+  if(!yes){
+    if(!$('volS').disabled&&dropDrag())toast('The volume is not certain at the moment. Let go and try again.');
+    dropQueued('volume');
+  }
   $('volS').disabled=!yes;
 }
 
@@ -527,6 +593,8 @@ function render(j){
   // volTarget is the level that changes start from, volume the last one the amp reported.
   const certain=j.volTarget>=0,level=certain?j.volTarget:j.volume;
   volUsable(certain);
+  const ask=ok&&level<0&&!j.ramp&&j.power!==0;  // nothing known yet, and the amp is there to be asked
+  $('volHint').hidden=!ask;$('volS').hidden=ask;
   if(!busy('volS')||!certain){
     $('vol').textContent=fmtVol(level);
     $('vol').classList.toggle('up',j.ramp>0);$('vol').classList.toggle('down',j.ramp<0);
@@ -566,8 +634,7 @@ function render(j){
     ['WiFi signal',j.rssi?j.rssi+' dBm':'\u2013'],
     ['ESP32 uptime',fmtUp(j.uptime)]
   ];
-  const info=$('info');info.textContent='';
-  rows.forEach(([k,v])=>{const a=document.createElement('span');a.textContent=k;const b=document.createElement('span');b.textContent=v;info.append(a,b);});
+  fillRows($('info'),rows);
 
   const log=$('log');
   const atBottom=log.scrollTop+log.clientHeight>=log.scrollHeight-4;
@@ -595,6 +662,16 @@ async function poll(){
   document.body.classList.toggle('offline',offline);
   if(misses)volUsable(false);
   if(offline){setText($('net'),'No connection to the ESP32');$('link').className='dot';}
+}
+// Closing the phone's keyboard with its own button leaves the text field focused, and then
+// the volume bar would stay hidden.
+if(window.visualViewport){
+  let keyboard=false;
+  visualViewport.addEventListener('resize',()=>{
+    const open=visualViewport.height*visualViewport.scale<innerHeight*.8;
+    if(keyboard&&!open)unfocus();
+    keyboard=open;
+  });
 }
 setInterval(poll,1000);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)dropQueued(...VOLUME);poll();wPoll();});

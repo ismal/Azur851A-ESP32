@@ -40,6 +40,7 @@ struct String {
   long toInt() const { return atol(s.c_str()); }
   bool startsWith(const char* p) const { return s.rfind(p, 0) == 0; }
   int indexOf(char c) const { size_t p = s.find(c); return p == std::string::npos ? -1 : (int)p; }
+  String substring(size_t from, size_t to) const { return s.substr(from, to - from); }
   void remove(int from) { s.erase(from); }
   void toLowerCase() { for (char& c : s) c = (char)tolower((unsigned char)c); }
   void trim() {
@@ -62,6 +63,8 @@ inline bool operator==(const String& a, const char* b) { return a.s == b; }
 inline bool operator!=(const String& a, const String& b) { return a.s != b.s; }
 
 struct IPAddress {
+  int id = 0;
+  bool operator==(const IPAddress& o) const { return id == o.id; }
   bool fromString(const String& t) {
     int a, b, c, d; char rest;
     return sscanf(t.c_str(), "%d.%d.%d.%d%c", &a, &b, &c, &d, &rest) == 4;

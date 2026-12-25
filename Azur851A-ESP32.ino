@@ -211,7 +211,8 @@ bool trustedRequest() {
   bool ok = host.length() == 0 || ip.fromString(host);
   for (const char* suffix : SUFFIXES) ok = ok || host == String(HOSTNAME) + suffix;
   if (server.hasHeader("Origin") && server.header("Origin") != "http://" + fullHost) ok = false;
-  if (!ok) server.send(403, "text/plain", "Open this page as http://" HOSTNAME ".local or by its IP address.");
+  if (ok) wifi.pageUsed();
+  else server.send(403, "text/plain", "Open this page as http://" HOSTNAME ".local or by its IP address.");
   return ok;
 }
 
@@ -286,7 +287,7 @@ void handleCommand() {
       int was, level;
       if (!wholeNumber(server.arg("was"), 0, 96, was)) return badRequest("was must be 0 to 96");
       if (!volume.currentLevel(level) || level != was) {
-        server.send(409, "text/plain", "The volume has changed in the meantime, try again.");
+        server.send(409, "text/plain", "The volume was just changed, try again.");
         return;
       }
       volume.setFrom(was, v);
@@ -357,25 +358,47 @@ bool fromOurPage() {
   return false;
 }
 
+// Wrong passwords are counted per device, so that one that is guessing (or has an old
+// password) doesn't keep the others out. Remembers the last few devices.
+struct Guesses {
+  IPAddress from;
+  uint8_t wrong = 0;  // 0 = not in use
+  uint32_t lastMs = 0;
+};
+
+Guesses& guessesFrom(const IPAddress& address) {
+  static Guesses list[8];
+  Guesses* free = &list[0];
+  for (Guesses& g : list) {
+    if (g.wrong && g.from == address) return g;
+    if (free->wrong && (!g.wrong || millis() - g.lastMs > millis() - free->lastMs)) free = &g;
+  }
+  free->from = address;
+  free->wrong = 0;
+  return *free;
+}
+
 // The WiFi settings and the factory reset also need the password of the access point,
 // so that not everyone on your network can lock you out.
 bool unlocked() {
-  static uint8_t wrong = 0;
-  static uint32_t lockedMs = 0;
   if (!fromOurPage()) return false;
-  if (wrong >= MAX_WRONG_PASSWORDS) {
-    if (millis() - lockedMs < PASSWORD_LOCK_MS) {
+  Guesses& guesses = guessesFrom(server.client().remoteIP());
+  if (guesses.wrong >= MAX_WRONG_PASSWORDS) {
+    if (millis() - guesses.lastMs < PASSWORD_LOCK_MS) {
       server.send(429, "text/plain", "Too many wrong passwords. Wait a minute and try again.");
       return false;
     }
-    wrong = 0;
+    guesses.wrong = 0;
   }
   const String key = server.arg("key");
   if (wifi.isApPassword(key)) {
-    wrong = 0;
+    guesses.wrong = 0;
     return true;
   }
-  if (key.length() > 0 && ++wrong >= MAX_WRONG_PASSWORDS) lockedMs = millis();
+  if (key.length() > 0) {
+    guesses.wrong++;
+    guesses.lastMs = millis();
+  }
   server.send(401, "text/plain", key.length() ? "Wrong password." : "This needs the " AP_SSID " password.");
   return false;
 }

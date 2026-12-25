@@ -17,6 +17,7 @@ public:
   bool connecting() const { return attempting_; }
   bool reconnecting() const { return attempting_ && wasConnected_; }
   bool apActive() const { return apOn_; }
+  void pageUsed() { usedMs_ = millis(); }             // call for every request from the page
   bool unsaved() const { return unsaved_; }           // the network will be forgotten at a restart
 
   String stateJson() const;
@@ -41,12 +42,13 @@ private:
   void startAttempt(const String& ssid, const String& password);
   void onJoined();
   void onAttemptFailed();
+  bool apInUse();
 
   Preferences prefs_;
   String ssid_, password_;            // remembered network, empty = none
   String trySsid_, tryPassword_;      // network of the current attempt
   String apPassword_;
-  String apInUse_;                    // password that the running access point was started with
+  String apRunning_;                  // password that the running access point was started with
 
   Trial trial_ = TRIAL_NONE;          // result of the last connectTo()
   String trialSsid_;
@@ -67,4 +69,7 @@ private:
   uint32_t actionMs_ = 0;             // when a pending action was requested
   uint32_t apStopMs_ = 0;
   uint32_t apTriedMs_ = 0;
+  int stations_ = 0;                  // devices on the access point
+  uint32_t stationsMs_ = 0;           // when they were counted
+  uint32_t usedMs_ = 0;               // last request from the page, or new device
 };

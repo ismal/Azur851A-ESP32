@@ -88,6 +88,14 @@ void testReconnecting() {
   WiFi.air["Home"] = "homepass1"; run(w, 60); CHECK(w.connected() && !w.apActive());
   // Someone using the access point is not disturbed by new attempts
   WiFi.air.erase("Home"); run(w, 30); WiFi.clients = 1; run(w, 25); int before = WiFi.begins; run(w, 120); CHECK(WiFi.begins == before);
+  // The router ends the connection in a way that leaves the status at "connected"
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 70); const int before = WiFi.begins; WiFi.authExpired(); run(w, 1); CHECK(WiFi.begins == before + 1); run(w, 8); CHECK(w.connected()); }
+  // After a power cut the router starts later. A phone that joined the access point by itself doesn't
+  // keep this device off the network, but someone who is using the page is left alone.
+  for (bool using_ : { false, true }) { fresh(); { WifiSetup w; setUpHome(w); } WiFi = Radio(); WifiSetup w; w.begin(); run(w, 25); CHECK(w.apActive()); WiFi.clients = 1; run(w, 5);
+    WiFi.air["Home"] = "homepass1"; const int before = WiFi.begins; for (int i = 0; i < 280; i++) { run(w, 1); if (using_) w.pageUsed(); } CHECK(WiFi.begins == before);
+    for (int i = 0; i < 120; i++) { run(w, 1); if (using_) w.pageUsed(); } CHECK(w.connected() == !using_);
+    WiFi.clients = 0; run(w, 60); CHECK(w.connected()); }
   // The clock wraps around
   uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
   WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;

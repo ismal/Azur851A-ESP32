@@ -38,9 +38,9 @@ public:
     uint32_t lastErrorMs = 0;
     uint32_t lastRxMs = 0;         // 0 = nothing received yet
     bool noReply = false;          // the amp stopped answering
-    bool answersStop = false;      // it has reported its volume in reply to a Volume Stop
     uint32_t volumeMs = 0;         // the level is at most this old: the message may have waited to be read
-    uint32_t stopReports = 0;      // counts the levels reported when the volume stopped
+    uint32_t stopReports = 0;      // counts the levels reported with "volume stopped"
+    uint32_t idleStops = 0;        // the same, only when the volume was not moving
     uint32_t pongs = 0;            // counts the replies to ping()
   };
 

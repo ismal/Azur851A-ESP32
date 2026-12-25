@@ -371,7 +371,7 @@ bool Azur851A::handleUpdate(int number, const char* data) {
         state_.volumeFresh = false;  // it changed, but to what?
         return false;
       }
-      if (state_.volumeRamp == 0) state_.answersStop = true;  // there was nothing to stop
+      if (state_.volumeRamp == 0) state_.idleStops++;
       state_.volumeRamp = 0;
       state_.stopReports++;
       return true;

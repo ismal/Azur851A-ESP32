@@ -45,13 +45,16 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 - The amp is wired like a PC peripheral: it talks to a PC through a straight-through cable.
   If you see nothing arriving in the serial log, **swap pins 2 and 3** (or use a null-modem adapter).
   That is the most common problem.
-- Many MAX3232 modules already have a DB9 socket. Use a straight-through cable first, then a null-modem adapter if that doesn't work.
-- Classic ESP32 DevKit: set `AMP_RX_PIN 16` and `AMP_TX_PIN 17` in `config.h` and select "ESP32 Dev Module".
+- Many MAX3232 modules already have a DB9 connector. A module with a *socket* (holes) is usually wired like the amp, to be plugged
+  into a PC, so use a **null-modem** cable or adapter. For a module with a *plug* (pins), use a straight-through cable.
+  If it doesn't work, try the other one.
+- Classic ESP32 DevKit: select "ESP32 Dev Module". It then uses GPIO16 (RX) and GPIO17 (TX) instead of pins 5 and 6.
 
 ## Software setup (Arduino IDE)
 
 1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.3.6 or newer.
-2. Open `Azur851A-ESP32/Azur851A-ESP32.ino`.
+2. Get this project with `git clone`, or download the ZIP and rename the unpacked folder from `Azur851A-ESP32-main` to
+   `Azur851A-ESP32`: Arduino wants the folder and the sketch to have the same name. Open `Azur851A-ESP32.ino`.
 3. Check `config.h` for settings such as pins and `VOLUME_LIMIT`. Your WiFi details are not needed here, you enter them
    later in the web UI. Optional: copy `secrets.example.h` to `secrets.h` (git-ignored) to set the password
    for uploads over WiFi. Without one they are switched off.
@@ -74,10 +77,22 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
    public, and this password also protects the WiFi settings and the factory reset.
 
 If your network can't be reached for about 20 seconds, `CA851A` comes back so you can still control the amp or choose
-another network. The ESP32 keeps trying your network every 30 seconds while nobody is using `CA851A`.
+another network. The ESP32 keeps trying your network every 30 seconds, except while someone on `CA851A` is using the page. A device
+that is only joined to it counts for 5 minutes.
 
 **Factory reset** erases the WiFi network, the `CA851A` password, the input names and the balanced choice stored in the ESP32. Use the button in
 the WiFi section or, if you can't get in or forgot the password, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
+
+### First use with your amp
+
+The simulated amp in the tests is based on the protocol document, which leaves some things open. So the first time, start at a low
+volume and check these, with the serial log open on the page:
+
+1. **Ping amp** is answered.
+2. **Mute** really mutes. The document contradicts itself about the direction. If it works backwards, swap the values in
+   `Azur851A::setMute()` before using the rest, because unmuting would then happen at the wrong moment too.
+3. **−** makes it one step quieter, and the volume on the page matches the amp's display.
+4. While muted, press **−**: the amp should stay muted.
 
 ### Status LED
 
@@ -87,7 +102,7 @@ the WiFi section or, if you can't get in or forgot the password, hold the **BOOT
 | Blue | The `CA851A` network is on (first setup, or your WiFi can't be reached) |
 | Orange | WiFi connection lost, reconnecting |
 | White | BOOT button held, keep holding for a factory reset |
-| Red | Running, but no reply from the amp (press **Ping amp**; check wiring / swap pins 2 & 3) |
+| Red | Running, but no reply from the amp. That may be normal in standby. Otherwise press **Ping amp** and check the wiring (swap pins 2 & 3) |
 | Green | Amp link OK |
 | Cyan flash | Message received from the amp |
 
@@ -103,11 +118,11 @@ because anyone on your network could replace the firmware.
   **Ping amp** to request the software and protocol versions. A reply confirms the wiring is correct.
 - **Status starts as "–".** The protocol has no commands to read the amp's settings. The amp only reports
   a setting when it changes, whether from the front panel, the IR remote or this UI. Each field fills in the first time that setting
-  changes. Nudging the volume and touching each control once fills everything in.
+  changes. Nudging the volume and touching each control once fills in
+  most of it. Headphones and the A-BUS source can only be changed at the amp.
 - **Volume safety:** the amp's own Volume Up command keeps raising the volume until it is told to stop, so this project never
   sends it. Tapping or holding −/+ sends single "go to volume" steps, so if the browser, WiFi, ESP32 or serial cable fails, the
-  volume stays where it is. One hold raises it by at most 30 steps. The slider moves by the distance you drag, and touching the
-  track does nothing. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
+  volume stays where it is. One hold raises it by at most 30 steps. `VOLUME_LIMIT` in `config.h` caps every volume command, and pulls the amp back down if it reports a level
   above the limit: first a step down to see where it really is, then to the limit if it is still above it. It is set to 60 of 96;
   use 96 for no limit. The ESP32 can only react to what the amp reports, so someone at the amp or with the IR remote can go above
   the limit for a moment, and an ESP32 that is off or unplugged can't limit anything.
@@ -116,10 +131,14 @@ because anyone on your network could replace the firmware.
   half a second old, the ESP32 asks first, with a Volume Stop. An amp that never answers that is turned *down* a step to make it
   report its level, at most once every 2 seconds. The slider only works when the current level is certain, and a change that
   starts from an outdated level is refused. What remains is turning the knob in the split second in which the
-  report of it or a command is still on its way.
-- **Unmuting** waits until a volume change that you asked for just before is confirmed. If that change fails, the amp stays muted.
+  report of it or a command is still on its way. The ESP32 can also be busy for some seconds, for example when a phone disappears
+  while it is loading the page. It then does nothing, so the volume stays where it is, but the limit works later than usual.
+- **Unmuting** waits until a volume change that you asked for just before is confirmed. If that change fails, the amp stays muted
+  and you have to press Mute again.
 - **Unknown volume:** until the amp has reported its volume the slider is disabled. The first tap on −/+ asks for the level with
-  a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*.
+  a Volume Stop and, if the amp doesn't answer that, by briefly turning the volume *down*. If that isn't answered either,
+  the amp is probably at 0, and **+** sets it to 1.
+- **Sliders** follow the distance you drag. Touching the track or scrolling the page over them does nothing.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
   so selecting the input again keeps it, from any phone.
 - **Lost connection:** the page turns grey and says so. A tap that got no answer shows a message and is not sent again.
@@ -155,7 +174,13 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 | `versions` | | Ask the amp for its versions |
 | `raw` | `s=#1,13,20` | Send a raw frame (`#1,14,` is refused) |
 
-Replies: 200 = queued for the amp, 400 = wrong field, 409 = volume changed in the meantime, 503 = too many commands waiting, try again.
+| Reply | Meaning |
+|---|---|
+| 200 | Accepted. Not a promise: a volume step, a change with `was` and unmuting are cancelled if the amp doesn't confirm its volume in time, or if someone changes it first. `GET /api/state` shows what the amp reported |
+| 400 | Wrong or missing field |
+| 403 | The request came from another web site, or used a host name that isn't the ESP32's |
+| 409 | `was` is not the current volume, or the volume is not known at the moment |
+| 503 | Too many commands waiting, try again |
 
 Example: `curl -X POST -d "c=volume&v=30" http://azur851a.local/api/cmd`
 
@@ -164,7 +189,7 @@ Requests from other web sites are refused. For the same reason the ESP32 only an
 network can control the amp; only the WiFi settings and the factory reset need a password.
 
 WiFi setup. All except the first need the header `X-Azur851A: 1`, so that other web sites can't send them, and the field `key` with
-the `CA851A` password. After five wrong passwords they are refused for a minute. The page and the API use plain HTTP, so on a
+the `CA851A` password. A wrong password gives 401. After five wrong ones that device is refused for a minute (429). The page and the API use plain HTTP, so on a
 network you share with people you don't trust, passwords can be overheard.
 
 | Request | Fields | Action |

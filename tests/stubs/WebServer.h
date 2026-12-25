@@ -9,18 +9,21 @@ typedef std::map<std::string, std::string> Fields;
 struct WebServer {
   std::map<std::string, std::function<void()>> routes;
   Fields args, headers;
+  std::string collected;  // like the real one, only knows the headers it was told to collect
+  struct Client { IPAddress ip; IPAddress remoteIP() const { return ip; } } sender;
+  Client& client() { return sender; }
   std::string host;
   int code = 0;
   std::string text;
   WebServer(int) {}
   void on(const char* path, int method, std::function<void()> f) { routes[(method == HTTP_GET ? "GET " : "POST ") + std::string(path)] = f; }
   void onNotFound(std::function<void()>) {}
-  void collectHeaders(const char**, size_t) {}
+  void collectHeaders(const char** names, size_t n) { for (size_t i = 0; i < n; i++) collected += std::string(names[i]) + ";"; }
   void begin() {}
   void handleClient() {}
   String hostHeader() { return host; }
-  bool hasHeader(const char* n) { return headers.count(n) && !headers[n].empty(); }
-  String header(const char* n) { return headers.count(n) ? headers[n] : ""; }
+  bool hasHeader(const char* n) { return collected.find(std::string(n) + ";") != std::string::npos && headers.count(n) && !headers[n].empty(); }
+  String header(const char* n) { return hasHeader(n) ? headers[n] : ""; }
   bool hasArg(const char* n) { return args.count(n) > 0; }
   String arg(const char* n) { return args.count(n) ? args[n] : ""; }
   void sendHeader(const char*, const char*) {}

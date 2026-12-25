@@ -18,12 +18,14 @@ class Element {
   // A single-line text field drops line breaks; a slider gives its value as text.
   get value() { return this.raw; } set value(v) { this.raw = String(v).replace(/[\r\n]/g, ''); }
   get textContent() { return this.text; } set textContent(t) { this.text = String(t); this.children = []; }
-  setAttribute() {} setPointerCapture() {} focus() {} after() {}
+  setAttribute() {} getAttribute() {} setPointerCapture() {} focus() {} blur() {} contains() { return false; }
+  after(e) { e.below = this; } scrollIntoView() { this.scrolledTo = this.text; }
+  getBoundingClientRect() { return { left: 0, right: 100, top: 0, bottom: 50 }; }
   append(...e) { this.children.push(...e); } appendChild(e) { this.children.push(e); }
   querySelectorAll(tag) { return this.children.filter(e => e.tag === tag); }
   addEventListener(name, f) { (this.listeners[name] ||= []).push(f); }
   fire(name, event = {}) {
-    const e = { preventDefault() {}, isPrimary: true, button: 0, pointerId: 1, detail: 1, clientX: 0, ...event };
+    const e = { preventDefault() {}, isPrimary: true, button: 0, pointerId: 1, detail: 1, clientX: 0, clientY: 0, ...event };
     (this.listeners[name] || []).forEach(f => f(e));
     return this['on' + name]?.(e);
   }
@@ -41,7 +43,7 @@ class Page {
     this.window = new Element();
     class FakeDate extends Date { static now() { return now(); } }
     this.context = vm.createContext({
-      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' },
+      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: {},
       setTimeout: later(false), setInterval: later(true), clearTimeout: clear, clearInterval: clear,
       addEventListener: (n, f) => this.window.addEventListener(n, f),
       fetch: (url, options = {}) => new Promise((resolve, reject) => {
@@ -176,6 +178,83 @@ const tests = {
   async 'balanced waits for several quick changes of input'() {
     const p = new Page(); await p.run(2000); p.$('inUp').fire('click'); p.$('inUp').fire('click'); p.state.input = 2; await p.run(1000); check('not yet', p.$('bal').disabled);
     p.state.input = 3; await p.run(3000); check('input 3 has none', p.$('bal').disabled); p.$('inUp').fire('click'); p.state.input = 1; await p.run(3500); check('done', !p.$('bal').disabled);
+  },
+  async 'an unmute is cancelled together with the volume change before it'() {
+    const drag = async p => { p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', -50); p.$('volS').fire('pointerup'); await p.settle(); };
+    const list = p => p.commands.map(c => c.c + (c.v || '')).join();
+    // Refused by the ESP32
+    let h = heldBack(f => f.c === 'volume' ? [409, 'changed'] : [200, 'OK']), p = new Page(h.answer); p.state.mute = 1; await p.run(2000);
+    await drag(p); p.$('mute').fire('click'); h.release(); await p.settle(); h.release(); await p.run(100); check('refused', list(p) === 'volume10'); check('says so', p.$('toast').textContent.includes('Not unmuted'));
+    p.$('mute').fire('click'); h.release(); await p.settle(); check('can try again', list(p) === 'volume10,mute0');
+    // The page was hidden, the level became uncertain, or it took too long
+    for (const how of ['hidden', 'uncertain', 'late']) {
+      h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle();
+      if (how === 'late') { p.$('volDn').fire('pointerdown'); p.$('volDn').fire('pointerup'); } else await drag(p);
+      p.$('mute').fire('click');
+      if (how === 'hidden') { p.document.hidden = true; p.document.fire('visibilitychange'); }
+      if (how === 'uncertain') { p.state.volTarget = -1; await p.run(1100); }
+      if (how === 'late') await p.run(1100);
+      for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check(how, list(p) === 'inputup');
+    }
+    // A hold that was released too early to start
+    h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle();
+    p.$('volDn').fire('pointerdown'); await p.run(500); p.$('mute').fire('click'); p.$('volDn').fire('pointerup'); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('hold', list(p) === 'inputup');
+    // Not when there was nothing before it
+    h = heldBack(); p = new Page(h.answer); p.state.mute = 1; await p.run(2000); p.$('inUp').fire('click'); await p.settle(); p.$('mute').fire('click'); await drag(p);
+    p.state.volTarget = -1; await p.run(1100); for (let i = 0; i < 4; i++) { h.release(); await p.settle(); } check('unmute was first', list(p) === 'inputup,mute0');
+  },
+  async 'tone sliders only follow a deliberate drag'() {
+    const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8 }); p.$('bassS').max = 30; await p.run(2000);
+    const s = p.$('bassS'), finger = { pointerType: 'touch' }, move = (x, y) => s.fire('pointermove', { clientX: x, clientY: y, ...finger });
+    s.fire('pointerdown', { clientX: 280, clientY: 0, ...finger }); s.value = 28; s.fire('input'); s.fire('pointerup', finger); await p.run(100); check('tap', !p.commands.length && s.value === '15');
+    s.fire('pointerdown', { clientX: 280, clientY: 0, ...finger }); move(283, -20); move(290, -60); s.fire('pointercancel', finger); await p.run(100); check('scroll', !p.commands.length);
+    s.fire('pointerdown', { clientX: 100, clientY: 0, ...finger }); move(110, 2); move(130, 3); await p.run(100); check('drag', p.sent('bass').map(c => c.v).join() === '17'); s.fire('pointerup', finger);
+    await p.run(3000); s.value = 16; s.fire('input'); await p.run(100); check('keyboard', p.sent('bass').map(c => c.v).join() === '17,16');
+  },
+  async 'keys move the volume in small steps, and not without end'() {
+    const p = new Page(); p.state.volume = p.state.volTarget = 10; p.$('volS').max = 96; await p.run(2000); const s = p.$('volS');
+    s.value = 60; s.fire('input'); await p.run(100); check('no jump', !p.commands.length && s.value === '10');
+    for (let i = 0; i < 60; i++) { s.value = +s.value + 1; s.fire('input'); await p.run(30); } check('held', Math.max(...p.sent('volume').map(c => +c.v)) === 40);
+    await p.run(500); s.value = +s.value + 1; s.fire('input'); await p.run(50); check('pressed again', s.value !== '40' || p.sent('volume').length > 0);
+    let stopped = 0; const key = repeat => p.$('volUp').fire('keydown', { key: 'Enter', repeat, preventDefault() { stopped++; } }); key(false); key(true); check('buttons do not repeat', stopped === 1);
+  },
+  async 'a drag that is cut off says so'() {
+    let lost = false; const p = new Page(url => lost && url.startsWith('/api/state') ? Promise.reject(new Error()) : null); await p.run(2000);
+    p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); lost = true; await p.run(1100); check('message', p.$('toast').textContent.includes('Let go')); check('disabled', p.$('volS').disabled);
+    p.drag('volS', 100); await p.run(100); check('nothing sent', p.sent('volume').length === 1);
+  },
+  async 'a drag right after a tap starts from the new level'() {
+    const p = new Page((url, f) => { if (f.c === 'volstep') p.state.volume = p.state.volTarget = 49; return null; }); await p.run(2000);
+    p.$('volDn').fire('pointerdown'); p.$('volDn').fire('pointerup'); await p.settle(); p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.settle();
+    check('was', p.sent('volume').map(c => c.was + '>' + c.v).join() === '49>47'.replace('47', '48'));
+  },
+  async 'a hold is kept going in time'() {
+    const p = new Page(); await p.run(2000); p.$('volUp').fire('pointerdown'); await p.run(2350); check('at least every 350 ms', p.sent('volhold').length >= 6);
+  },
+  async 'mute also counts when the finger moves, but only once'() {
+    const p = new Page(); await p.run(2000); const up = (x, y) => p.$('mute').fire('pointerup', { pointerType: 'touch', clientX: x, clientY: y });
+    up(40, 30); p.$('mute').fire('click'); await p.run(100); check('once', p.sent('mute').map(c => c.v).join() === '1');
+    await p.run(1000); up(300, 30); await p.run(100); check('slid off', p.sent('mute').length === 1);
+  },
+  async 'explains how to find out the volume'() {
+    const p = new Page(); Object.assign(p.state, { volume: -1, volTarget: -1 }); await p.run(1500); check('hint', !p.$('volHint').hidden && p.$('volS').hidden);
+    p.state.noReply = 1; await p.run(1100); check('not without an amp', p.$('volHint').hidden); p.state.noReply = 0; p.state.volume = p.state.volTarget = 20; await p.run(1100); check('gone', p.$('volHint').hidden && !p.$('volS').hidden);
+  },
+  async 'messages about WiFi appear below the button, and an old result does not replace them'() {
+    const p = new Page(url => url === '/api/wifi/connect' && p.$('wPass').value.length < 8 ? [400, 'A WiFi password has 8 to 63 characters.'] : null);
+    Object.assign(p.wifi, { trial: 'failed', trialSsid: 'Home', trialError: 'Could not join.', connected: false }); p.$('wifiC').open = true; await p.run(2500); check('not scrolled to', !p.$('wMsg').scrolledTo);
+    p.$('wSsid').value = 'Home'; p.$('wPass').value = 'short'; await p.$('wF').fire('submit'); check('below', p.$('wMsg').below === p.$('wF')); check('scrolled to', p.$('wMsg').scrolledTo?.startsWith('A WiFi'));
+    await p.run(5000); check('stays', p.$('wMsg').textContent.startsWith('A WiFi'));
+    p.$('wPass').value = 'long enough'; p.wifi.trialError = 'Again.'; await p.$('wF').fire('submit'); await p.run(2500); check('new result', p.$('wMsg').textContent === 'Home: Again.');
+  },
+  async 'a search whose start got lost is started again'() {
+    let n = 0; const p = new Page((url, f) => { if (url !== '/api/wifi/scan') return null; n++; return n === 1 ? Promise.reject(new Error()) : [200, JSON.stringify(n < 4 ? { scanning: true, networks: [] } : { networks: [{ s: 'Home', r: -50, e: 1 }] })]; });
+    await p.run(2000); const done = p.$('wScan').fire('click'); await p.run(6000); await done;
+    check('starts', p.commands.filter(c => c.url === '/api/wifi/scan').map(c => c.start || '-').join() === '1,1,-,-'); check('found', p.$('wList').children.length === 1);
+  },
+  async 'the address stays selectable, and a saved name is confirmed'() {
+    const p = new Page(); p.$('wifiC').open = true; await p.run(2500); const before = p.$('info').children[0]; await p.run(3000); check('same element', before && p.$('info').children[0] === before);
+    const row = p.$('names').children[1], [t, b] = row.children; t.value = 'DAB'; await b.fire('click'); check('saved', b.textContent === 'Saved'); await p.run(2100); check('and back', b.textContent === 'Save');
   },
   async 'waiting volume changes are dropped when the page is hidden'() {
     const { answer, release } = heldBack(); const p = new Page(answer); await p.run(2000);

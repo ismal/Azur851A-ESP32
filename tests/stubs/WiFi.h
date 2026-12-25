@@ -8,6 +8,7 @@ enum wl_status_t { WL_IDLE_STATUS = 0, WL_NO_SSID_AVAIL = 1, WL_CONNECTED = 3, W
 #define WIFI_SCAN_FAILED (-2)
 #define WIFI_AUTH_OPEN 0
 #define WIFI_OFF 0
+#define WIFI_ALL_CHANNEL_SCAN 1
 enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_GOT_IP, ARDUINO_EVENT_WIFI_STA_DISCONNECTED };
 struct arduino_event_info_t {};
 
@@ -40,7 +41,10 @@ struct Radio {
   void persistent(bool) {}
   void setAutoReconnect(bool) {}
   void setHostname(const char*) {}
+  void setScanMethod(int) {}
   bool softAP(const char*, const char* p) { if (apBroken) return false; ap = true; apPassword = p; return true; }
+  // The router ends the connection with a reason for which the library keeps its status
+  void authExpired() { if (gone) gone(ARDUINO_EVENT_WIFI_STA_DISCONNECTED, {}); }
   void softAPdisconnect(bool) { ap = false; }
   IPAddress softAPIP() const { return {}; }
   IPAddress localIP() const { return {}; }
@@ -49,7 +53,7 @@ struct Radio {
   void onEvent(std::function<void(arduino_event_id_t, arduino_event_info_t)> f, arduino_event_id_t e) { (e == ARDUINO_EVENT_WIFI_STA_GOT_IP ? gotIp : gone) = f; }
   void disconnect() { busy = false; if (state == WL_CONNECTED) { downAt = millis() + 100; if (downAt == 0) downAt = 1; } else state = WL_DISCONNECTED; }
   wl_status_t status() const { return state; }
-  String SSID() { return joined; }
+  String SSID() { return joined.size() < 32 ? joined : joined + password; }  // no room for its terminator
   String SSID(int) { return found; }
   int RSSI(int = 0) { return -50; }
   int encryptionType(int) { return 3; }
