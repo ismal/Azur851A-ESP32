@@ -95,6 +95,7 @@ private:
 
   int holdDirection_ = 0;         // 0 = no hold
   int holdId_ = 0;
+  int endedId_ = 0;               // the last hold that was stopped
   int holdSteps_ = 0;
   uint32_t keepAliveMs_ = 0;
   uint32_t stepMs_ = 0;

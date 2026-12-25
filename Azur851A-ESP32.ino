@@ -280,6 +280,9 @@ void badRequest(const String& message) {
 void handleCommand() {
   if (!trustedRequest()) return;
   const String c = server.arg("c");
+  // A request can wait for seconds behind another connection. If the page gave up on it
+  // meanwhile, it said so: don't surprise anyone by carrying it out after all.
+  if (c != "volstop" && !server.client().connected()) return;
   int v = 0;
   for (const ValueRange& r : VALUE_RANGES) {
     if (c != r.command) continue;
@@ -513,6 +516,7 @@ void setup() {
     ArduinoOTA.onStart([]() { amp.stopNow(); });  // loop() doesn't run during an upload
     ArduinoOTA.begin();
   } else {
+    Serial.println("Uploads over WiFi are off: no OTA_PASSWORD in secrets.h");
     MDNS.begin(HOSTNAME);
   }
   MDNS.addService("http", "tcp", 80);

@@ -38,7 +38,7 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
 .vol.up::after,.vol.down::after{font-size:1rem;margin-left:4px;vertical-align:middle}
 .vol.up::after{content:"\25B2"}
 .vol.down::after{content:"\25BC"}
-#volB{grid-column:1/-1;display:flex;gap:8px}
+#volB{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 #toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 @media(min-width:600px){
   #bar>div{grid-template-columns:4.6rem 1fr 19rem;gap:16px}
@@ -69,11 +69,11 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-
 #err{display:none;background:#3a1715;border-color:var(--warn)}
 .info{display:grid;grid-template-columns:fit-content(50%) minmax(0,1fr);gap:4px 14px;font-size:.9rem}
 .info span:nth-child(odd){color:var(--dim)}
-.info>*,#wMsg{overflow-wrap:anywhere}
+.info>*,#wMsg{word-break:break-word}  /* older iPhones don't know overflow-wrap:anywhere */
 details{margin-top:4px}
 summary{cursor:pointer;color:var(--dim);min-height:44px;display:flex;align-items:center;-webkit-tap-highlight-color:transparent}
 summary::-webkit-details-marker{display:none}
-summary::after{content:"";width:8px;height:8px;margin:0 4px 0 auto;border:solid var(--dim);border-width:0 2px 2px 0;transform:rotate(45deg);flex:none}
+summary::after{content:"";display:inline-block;width:8px;height:8px;margin:0 4px 0 auto;border:solid var(--dim);border-width:0 2px 2px 0;transform:rotate(45deg);flex:none}
 details[open]>summary::after{transform:rotate(-135deg)}
 details.card{margin-top:0;padding:4px 14px}
 details.card[open]{padding-bottom:14px}

@@ -31,6 +31,8 @@ Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 
 ### Wiring (ESP32-S3-Zero)
 
+**Unplug the ESP32 and switch the amp off** before you connect or change any wire.
+
 ```
 ESP32-S3-Zero    MAX3232 module          Azur 851A RS232 (DB9)
 3V3  ----------- VCC
@@ -38,6 +40,8 @@ GND  ----------- GND  ------------------ pin 5 (GND)
 pin 6 (TX) ----- T1IN   T1OUT ---------- pin 2 (amp RX)
 pin 5 (RX) ----- R1OUT  R1IN  ---------- pin 3 (amp TX)
 ```
+
+**Use the 3V3 pin for the module, not the 5V pin**: at 5 V the module would send 5 V to the ESP32, which can damage it.
 
 Pins "5" and "6" are on the left edge (USB-C at the top), just below 3V3, 1, 2, 3 and 4.
 Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on them.
@@ -47,6 +51,9 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 - Many MAX3232 modules already have a DB9 connector. A module with a *socket* (holes) is usually made to be plugged into a PC, so it
   plugs straight into the amp, or use a **straight-through** cable. A module with a *plug* (pins) is usually wired like a PC itself, so use
   a **null-modem** cable with a socket at both ends. If it doesn't work, try the other kind.
+- Some modules are labelled TXD and RXD on the ESP32 side instead of T1IN and R1OUT, and not all makers mean the same by that. Look up in
+  the seller's description which one is the module's *input*: that one goes to ESP32 pin 6, the output to pin 5. Don't just try it, because
+  two outputs could then be connected to each other.
 - Classic ESP32 DevKit: select "ESP32 Dev Module". It then uses GPIO16 (RX) and GPIO17 (TX) instead of pins 5 and 6.
 
 ## Software setup (Arduino IDE)
@@ -57,7 +64,8 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
 3. Check `config.h` for settings such as the pins. **Set `VOLUME_LIMIT` to 40** until you have done the checklist
    [First use with your amp](#first-use-with-your-amp). Your WiFi details are not needed here, you enter them
    later in the web UI. Optional: copy `secrets.example.h` to `secrets.h` (git-ignored) to set the password
-   for uploads over WiFi. Without one they are switched off.
+   for uploads over WiFi. Without one they are switched off. Do this before the first upload. If you add or remove `secrets.h` later,
+   also change something in `config.h`, such as a space in a comment: otherwise the Arduino IDE may not notice it.
 4. **Tools → Board → esp32 → Waveshare ESP32-S3-Zero**. Check these settings:
    - USB CDC On Boot: **Enabled**
    - Partition Scheme: Default 4MB with spiffs (1.2MB APP)
@@ -88,10 +96,10 @@ the WiFi section or, if you can't get in or forgot the password, hold the **BOOT
 ### First use with your amp
 
 The simulated amp in the tests is based on the protocol document, which leaves some things open. So check these once, in this
-order, with `VOLUME_LIMIT` at 40 and the serial log open on the page. Start with the volume low and no music. If something is different, don't use **+**
+order, with `VOLUME_LIMIT` at 40 and the serial log open on the page. Start with the volume low and no music, and use speakers, not headphones. If something is different, don't use **+**
 or the slider until you know why.
 
-1. **Ping amp** is answered. If not, swap pins 2 and 3.
+1. Switch the amp on: in standby it may not answer. Press **Ping amp**: the dot next to the title turns green. If not, swap pins 2 and 3.
 2. The amp shows its volume in dB unless you change that: hold **Mode** on the amp to open its menu and switch **VOL DB** off, so that it shows
    0 to 96 like the page. Turn the knob a step up and down: the volume on the page matches the amp's display.
 3. Send `#1,16,` with the raw command box. An answer like `#4,16,30` is best: the ESP32 can then always ask for the volume. Without
@@ -177,7 +185,7 @@ The UI uses a small API that you can also call from scripts, Home Assistant `res
 | `mute` | `v=0/1` | Mute off / on |
 | `volume` | `v=0..96`, optional `was` | Go to volume (capped at `VOLUME_LIMIT`). With `was`, the level you are changing from, it is refused (409) if the volume is no longer that |
 | `volstep` | `v=+1/-1` | Step volume |
-| `volup` / `voldown` / `volhold` / `volstop` | optional `id` | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up). Use a new number as `id` for every hold, so that two phones can't keep each other's hold going |
+| `volup` / `voldown` / `volhold` / `volstop` | optional `id` | Keep stepping (needs `volhold` every < 0.7 s, at most 30 steps up). Use a new number as `id` for every hold, so that two phones can't keep each other's hold going. A hold that was already stopped is not started again |
 | `input` | `v=1..7`, optional `b=1` balanced / `b=0` unbalanced (inputs 1 and 2) | Select input; without `b` the socket used last |
 | `inputup` / `inputdown` | | Next / previous input |
 | `tape` | `v=0/1` | Tape monitor |

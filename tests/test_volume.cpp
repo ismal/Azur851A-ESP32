@@ -30,14 +30,33 @@ struct Amp {
   std::deque<std::pair<uint32_t, std::string>> replies;
   std::function<void(int)> onSet;  // called before a "go to level" is carried out
 
-  static bool realistic;       // the default for instantDown, see main()
-  Amp() { instantDown = realistic; port.sink = [this](std::string f) { receive(f); }; }
+  // At 9600 baud a character takes about a millisecond, in both directions. Otherwise everything arrives at once.
+  bool lineSpeed = false;
+  uint32_t commandMs = 0, replyMs = 0;  // when the last one has arrived
+  std::deque<std::pair<uint32_t, std::string>> commands;
+
+  static bool realistic;       // the default for instantDown and lineSpeed, see main()
+  Amp() {
+    instantDown = lineSpeed = realistic; commandMs = replyMs = fakeMs;
+    port.sink = [this](std::string f) {
+      if (!lineSpeed) return receive(f);
+      commandMs = later(commandMs, fakeMs) + (uint32_t)f.size() + 1;
+      commands.push_back({ commandMs, f });
+    };
+  }
+  int travelMs() const { return lineSpeed ? 20 : 0; }  // a command on its way can't be called back, and a report may have to wait for another
+  static uint32_t later(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0 ? a : b; }
+  static bool due(uint32_t at) { return (int32_t)(fakeMs - at) >= 0; }
 
   void say(const char* format, int value = 0) {
     char line[32];
     snprintf(line, sizeof(line), format, value);
     if (unplugged || mutedReplies) return;
-    if (replyDelay) replies.push_back({ fakeMs + replyDelay, line });
+    if (lineSpeed) {
+      replyMs = later(replyMs, fakeMs + replyDelay);
+      for (const char* c = line; *c; c++) replies.push_back({ ++replyMs, std::string(1, *c) });
+    }
+    else if (replyDelay) replies.push_back({ fakeMs + replyDelay, line });
     else port.feed(line);
   }
   void turnKnob(int level) { target = -1; volume = level; say("#4,13,%02d\r", level); }
@@ -56,7 +75,8 @@ struct Amp {
     else if (f == "#2,02,") say("#3,02,1.0\r");
   }
   void tick() {
-    while (!replies.empty() && (int32_t)(fakeMs - replies.front().first) >= 0) { port.feed(replies.front().second); replies.pop_front(); }
+    while (!commands.empty() && due(commands.front().first)) { const std::string f = commands.front().second; commands.pop_front(); receive(f); }
+    while (!replies.empty() && due(replies.front().first)) { port.feed(replies.front().second); replies.pop_front(); }
     if (target >= 0 && fakeMs - rampMs >= (uint32_t)msPerStep) {
       rampMs = fakeMs;
       volume += target > volume ? 1 : -1;
@@ -128,7 +148,7 @@ void testLostConnection() {
     r.hold(1, 5000); CHECK(r.amp.volume <= at + 4); CHECK(r.driver.state().volume == -1); }
   // The cable is out while someone turns the amp down from 55 to 10, then - is pressed
   // The amp may come back in another state, so on and muted are forgotten, but not that it was in standby
-  for (int power : { 0, 1 }) { Rig r; r.learn(); r.amp.say("#4,11,%d\r", power); r.amp.say("#4,12,%d\r", 1); r.run(5); CHECK(r.driver.state().power == power && r.driver.state().mute == 1);
+  for (int power : { 0, 1 }) { Rig r; r.learn(); r.amp.say("#4,11,%d\r", power); r.amp.say("#4,12,%d\r", 1); r.run(30); CHECK(r.driver.state().power == power && r.driver.state().mute == 1);
     r.amp.unplugged = true; r.run(15000); CHECK(r.driver.state().noReply); CHECK(r.driver.state().power == (power ? -1 : 0)); CHECK(r.driver.state().mute == -1); }
   for (int outage : { 9000, 30000, 600000 }) {
     Rig r(96, 55); r.learn(); CHECK(r.known() == 55);
@@ -273,7 +293,7 @@ void testLastMoment() {
     Rig r(96, 55); r.learn(); for (int i = 0; i < queued; i++) r.driver.inputUp();
     r.control.step(-1); r.amp.turnKnob(10); r.amp.highest = 10; r.run(1500); CHECK(r.amp.highest == 10); CHECK(r.amp.volume == 9); }
   // Between reading the messages of the amp and sending, and half way a message
-  { Rig r(96, 55); r.learn(); r.control.step(-1); fakeMs += 50; r.driver.loop(); r.amp.turnKnob(10); r.amp.highest = 10; r.control.loop(); r.run(1500);
+  { Rig r(96, 55); r.amp.lineSpeed = false; r.learn(); r.control.step(-1); fakeMs += 50; r.driver.loop(); r.amp.turnKnob(10); r.amp.highest = 10; r.control.loop(); r.run(1500);
     CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
   { Rig r(96, 55); r.learn(); r.control.step(-1); r.amp.volume = r.amp.highest = 10; r.amp.port.feed("#4,13"); r.run(8); r.amp.port.feed(",10\r"); r.run(1500);
     CHECK(r.amp.volume == 9); CHECK(r.amp.highest == 10); }
@@ -292,8 +312,8 @@ void testLastMoment() {
   for (bool answers : { true, false }) for (int delay : { 0, 40, 80, 120 }) for (int after = 0; after < 600; after += 7) {
     Rig r(60); r.learn(); r.run(1500); r.amp.stopReplies = answers; r.amp.replyDelay = delay; r.amp.turnKnob(70); r.run(after);
     // Only excusable while the report of the turn is still on its way
-    int wrong = 0; const uint32_t turned = fakeMs; r.amp.onSet = [&](int level) { wrong += level > r.amp.volume && fakeMs - turned > (uint32_t)delay + 1; };
-    r.amp.turnKnob(10); r.run(3000); CHECK(wrong == 0); CHECK(delay > 0 || r.amp.volume <= 10);
+    int wrong = 0; const uint32_t turned = fakeMs; r.amp.onSet = [&](int level) { wrong += level > r.amp.volume && fakeMs - turned > (uint32_t)(delay + 1 + r.amp.travelMs()); };
+    r.amp.turnKnob(10); r.run(3000); CHECK(wrong == 0); CHECK(delay > 0 || r.amp.lineSpeed || r.amp.volume <= 10);
     CHECK(after > delay + 40 || r.amp.volume <= 10); }  // turned down at once: no reason to interfere
   // A garbled reply to Volume Stop leaves the level uncertain
   { Rig r; r.amp.port.feed("#4,15,\r#4,13,55\r#4,16,bad\r"); r.run(5); CHECK(r.known() == -1); r.control.step(-1); r.run(1000); CHECK(r.amp.volume == 29); }
@@ -371,13 +391,36 @@ void testFullReview() {
 }
 
 // Findings of the second full review
+// Two phones, one after the other, and requests that arrive late
+void testBetweenCommands() {
+  // "−" is not lost when another command follows while the level is still being found out
+  for (bool answers : { true, false }) for (int gap = 0; gap < 700; gap += 5) for (int kind : { 0, 1 }) {
+    Rig r; r.learn(); r.amp.stopReplies = answers; r.run(3000); r.control.step(-1); r.run(4000); const int at = r.amp.volume; r.run(3000);
+    r.control.step(-1); r.run(gap); if (kind) r.control.setMute(true); else for (int i = 0; i < 20; i++) { r.driver.setBass(i); r.run(20); }
+    r.run(5000); CHECK(r.amp.volume == at - 1); }
+  // A long drag goes on while the level is being found out, also right after a tap
+  for (bool answers : { true, false }) for (bool tap : { false, true }) for (int start = 0; start < 300; start += 10) {
+    Rig r; r.amp.lineSpeed = true; r.learn(); r.amp.stopReplies = answers; r.run(3000); r.control.step(-1); r.run(3000); r.amp.turnKnob(30); r.run(6000);
+    int was = 30, refused = 0; if (tap) { r.control.step(-1); was = 29; r.run(400 + start); }
+    for (int ms = 0; ms < 1600; ms++) { if (r.known() < 0) refused++; if (ms % (50 + start / 5) == 0 && was > 10) { refused += r.known() != was; r.control.setFrom(was, was - 1); was--; } r.run(1); }
+    r.run(4000); CHECK(refused == 0); CHECK(r.amp.volume == was); }
+  // But not when someone else changes the volume meanwhile
+  { Rig r; r.learn(); r.amp.stopReplies = false; r.run(3000); r.control.setFrom(30, 29); r.run(100); r.amp.turnKnob(12); r.run(20); CHECK(r.known() == 12); r.run(4000); CHECK(r.amp.volume <= 12); }
+  // Nor when the remote starts changing it: then nobody knows the level
+  { Rig r; r.learn(); r.run(3000); r.amp.replyDelay = 100; r.control.setFrom(30, 29); r.run(1); r.amp.port.feed("#4,14,\r"); r.run(2); CHECK(r.known() == -1); }
+  // A hold whose stop overtook it doesn't start any more. The next one does, and so do those without a number
+  { Rig r; r.learn(); r.control.holdEnd(7); r.run(300); r.control.holdStart(1, 7); r.run(4000); CHECK(r.amp.highest == 30);
+    r.control.holdStart(1, 8); r.run(400); r.control.holdEnd(8); r.run(1000); CHECK(r.amp.volume > 30); }
+  { Rig r; r.learn(); for (int i = 0; i < 2; i++) { const int at = r.amp.volume; r.control.holdStart(1, 0); r.run(400); r.control.holdEnd(0); r.run(1000); CHECK(r.amp.volume > at); } }
+}
+
 void testSlowTaps() {
   // However long − or + is pressed, it does something: at least one step, and never the other way
   for (int kind = 0; kind < 4; kind++) for (int direction : { -1, 1 }) for (int ms = 10; ms < 1500; ms += 30) {
     Rig r; r.learn(); r.run(3000); r.amp.replyDelay = kind * 50; if (kind == 3) { r.amp.replyDelay = 0; r.amp.stopReplies = false; }
     r.control.holdStart(direction, 5); for (int i = 1; i <= ms; i++) { r.run(1); if (i % 250 == 0) r.control.holdKeepAlive(5); }
     int sets = 0; for (auto& f : r.amp.got) sets += f.rfind("#1,13,", 0) == 0;
-    const int at = r.amp.volume; r.control.holdEnd(5); r.run(4000); const int moved = (r.amp.volume - 30) * direction;
+    r.control.holdEnd(5); r.run(r.amp.travelMs()); const int at = r.amp.volume; r.run(4000); const int moved = (r.amp.volume - 30) * direction;
     CHECK(moved >= 1 && moved <= ms / 150 + 2); CHECK(abs(r.amp.volume - at) <= 2);
     if (sets) CHECK(r.amp.volume == at); }  // a hold that has started stops where it is
   // Not for the hold of another phone, nor when the stop comes much too late
@@ -427,7 +470,7 @@ void testAnything() {
     r.amp.msPerStep = seed % 11 == 0 ? 10 + random() % 60 : 0; r.amp.passing = seed % 2;
     r.amp.stopReplies = seed % 7 != 0;
     const int delay = seed % 4 < 2 ? 0 : random() % 120;  // the amp may take some time to answer
-    const size_t unnoticed = !faults ? delay + 1 : (r.amp.stopReplies ? 700 : 2200) + delay;
+    const size_t unnoticed = r.amp.travelMs() + (!faults ? delay + 1 : (r.amp.stopReplies ? 700 : 2200) + delay);
     // Up to 3 taps, and undoing the step down that was needed to find out the level
     const int louder = (onlyQuieter ? 0 : 3) + (r.amp.stopReplies ? 0 : 1);
     std::map<int, uint32_t> asked;  // level -> when; it may have to wait in the queue, and for a stall
@@ -489,7 +532,7 @@ int inputs = 0, lastBalanced = -1;
 int logged = 0;
 
 void testReplies() {
-  { Rig r; r.amp.say("#4,13,42  \r"); r.run(5); CHECK(r.known() == 42); r.amp.say("# \r"); r.run(5); CHECK(r.known() == 42); }  // padded with spaces
+  { Rig r; r.amp.say("#4,13,42  \r"); r.run(15); CHECK(r.known() == 42); r.amp.say("# \r"); r.run(15); CHECK(r.known() == 42); }  // padded with spaces
   inputs = logged = 0;
   { Rig r; r.learn(); r.amp.port.feed("#4,13,999\r#4,13,\r#4,13,3x\r#4,13\r#4,16,\r"); r.run(5); CHECK(r.driver.state().volume == 30); }
   // Noise is no sign of life
@@ -511,7 +554,7 @@ void testReplies() {
   { Rig r; r.run(200); r.driver.onLog([](bool, const char*) { logged++; }); r.run(30000); CHECK(logged == 0);
     r.driver.requestVersions(); r.run(300); CHECK(logged == 3); }
   // Stop at start-up, after a frame that was cut off
-  { Rig r; r.amp.ramp = 1; r.amp.port.out = "#1,1"; r.driver.stopNow(); CHECK(r.amp.ramp == 0); }
+  { Rig r; r.amp.ramp = 1; r.amp.port.out = "#1,1"; r.driver.stopNow(); for (int i = 0; i < 20; i++) { fakeMs++; r.amp.tick(); } CHECK(r.amp.ramp == 0); }
 }
 
 int main() {
@@ -528,6 +571,7 @@ int main() {
   testLastMoment();
   testStalls();
   testFullReview();
+  testBetweenCommands();
   testSlowTaps();
   testReplies();
   }

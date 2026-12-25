@@ -15,7 +15,9 @@ bool VolumeControl::known(int& level) const {
 }
 
 bool VolumeControl::currentLevel(int& level) const {
-  if (!known(level)) return false;
+  // Finding out the level by turning it down makes it unknown for a moment. A drag that is
+  // waiting for just that goes on.
+  if (!known(level) && !(wantSet_ && learn_ == LEARN_NUDGE)) return false;
   if (wantSet_) level = want_;
   else {
     if (inFlight_ && !elsewhere_) level = sent_;
@@ -104,9 +106,9 @@ void VolumeControl::learnLoop() {
   int level;
 
   // A reply to an earlier ping() may still come in: count only from the moment that
-  // everything has been sent, and then give the reply to Volume Stop some extra time.
+  // this one has been sent, and then give the reply to Volume Stop some extra time.
   if (learn_ == LEARN_STOP && pongMs_ == 0) {
-    if (amp_.sending()) learnPongs_ = s.pongs;
+    if (amp_.pinging()) learnPongs_ = s.pongs;
     else if (s.pongs != learnPongs_) pongMs_ = millis() | 1;
   }
 
@@ -238,6 +240,7 @@ void VolumeControl::step(int direction) {
 }
 
 void VolumeControl::holdStart(int direction, int id) {
+  if (id != 0 && id == endedId_) return;  // on a bad connection its stop can overtake it
   holdDirection_ = direction > 0 ? 1 : -1;
   holdId_ = id;
   holdSteps_ = 0;
@@ -252,6 +255,7 @@ void VolumeControl::holdKeepAlive(int id) {
 
 void VolumeControl::holdEnd(int id) {
   expire();  // it may be too late
+  if (id != 0) endedId_ = id;
   if (!holdDirection_ || (id != 0 && id != holdId_)) return;
   const int direction = holdDirection_;
   holdDirection_ = 0;

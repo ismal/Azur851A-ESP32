@@ -44,6 +44,15 @@ void testWhoMayAsk() {
   run(200); CHECK(sent.empty());
 }
 
+// The page gave up on a request that had to wait, and said so: don't carry it out after all, except a stop
+void testGaveUp() {
+  run(3000); sent.clear(); server.sender.gone = true;
+  for (const char* c : { "mute", "power", "volstep" }) CHECK(command({ { "c", c }, { "v", "1" } }) == 0);
+  CHECK(command({ { "c", "volup" }, { "id", "5" } }) == 0); run(1000); CHECK(sent.empty());
+  server.sender.gone = false; CHECK(command({ { "c", "volup" }, { "id", "6" } }) == 200); run(400);
+  server.sender.gone = true; command({ { "c", "volstop" }, { "id", "6" } }); server.sender.gone = false; run(100); sent.clear(); run(600); CHECK(sent.empty());
+}
+
 void testValues() {
   CHECK(request("GET /", {}) == 200); CHECK(server.replyHeaders["X-Frame-Options"] == "DENY");
   sent.clear();
@@ -141,6 +150,7 @@ int main() {
   Serial1.out = "#1,1";  // a command that was cut off by a reset
   setup(); CHECK(!sent.empty() && sent.size() >= 2 && sent[1] == "#1,16,"); run(500);
   testWhoMayAsk();
+  testGaveUp();
   testValues();
   testVolume();
   testTooManyCommands();

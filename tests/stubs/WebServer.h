@@ -10,7 +10,7 @@ struct WebServer {
   std::map<std::string, std::function<void()>> routes;
   Fields args, headers;
   std::string collected;  // like the real one, only knows the headers it was told to collect
-  struct Client { IPAddress ip; IPAddress remoteIP() const { return ip; } } sender;
+  struct Client { IPAddress ip; bool gone = false; IPAddress remoteIP() const { return ip; } bool connected() const { return !gone; } } sender;
   Client& client() { return sender; }
   std::string host;
   int code = 0;

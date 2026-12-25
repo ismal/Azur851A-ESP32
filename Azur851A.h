@@ -82,7 +82,10 @@ public:
 
   // Group 2: setup commands
   bool requestVersions();
-  bool sending() const { return txCount_ > 0; }  // commands are still waiting
+  bool pinging() const {             // a ping() is still waiting to be sent
+    for (uint8_t i = 0; i < txCount_; i++) if (txQuiet_[(txHead_ + i) % TX_QUEUE_LEN]) return true;
+    return false;
+  }
   bool ping();                       // always answered if the amp is there; stays out of the log
   static bool validInputName(const String& name);   // 1-8 plain characters
   bool setInputName(int input, const String& name); // 1..8, name must be valid
