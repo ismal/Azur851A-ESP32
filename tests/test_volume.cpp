@@ -400,6 +400,9 @@ void testSlowTaps() {
     CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); r.run(6000); CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 1); CHECK(r.amp.volume == 10); r.control.step(1); r.run(3000); CHECK(r.amp.volume == 11); }
   // The same level twice, from an amp that says nothing when it is already there: a tap doesn't have to wait long
   { Rig r; r.learn(); r.amp.mutedReplies = true; r.control.set(30); r.run(100); r.control.set(30); r.run(100); r.amp.mutedReplies = false; r.control.step(1); r.run(2500); CHECK(r.amp.volume == 31); }
+  // Someone keeps turning it up while the limit pulls it down. Every amp must end at the limit or below
+  for (bool answers : { true, false }) for (int perStep : { 0, 20, 60, 90 }) for (int every : { 30, 60, 120, 250 }) for (int steps : { 6, 8, 15 }) {
+    Rig r(60, 55); r.learn(); r.amp.stopReplies = answers; r.amp.msPerStep = perStep; for (int i = 0; i < steps; i++) { r.amp.turnKnob(r.amp.volume + 1); r.run(every); } r.run(10000); CHECK(r.amp.volume <= 60); }
   // Someone turns it up while a change is not confirmed: the limit doesn't wait for that change
   for (int perStep : { 0, 40 }) { Rig r(60, 10); r.learn(); r.amp.msPerStep = perStep; if (!perStep) r.amp.losesFrames = 1; r.control.set(50); r.run(100); r.amp.turnKnob(90); r.run(perStep ? 3300 : 2000); CHECK(r.amp.volume <= 60); }
   // The reply to a large change is lost: "quieter" is still done, also as the rest of a drag

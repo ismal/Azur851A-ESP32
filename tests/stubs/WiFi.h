@@ -11,7 +11,7 @@ enum wl_status_t { WL_IDLE_STATUS = 0, WL_NO_SSID_AVAIL = 1, WL_CONNECTED = 3, W
 #define WIFI_ALL_CHANNEL_SCAN 1
 enum arduino_event_id_t { ARDUINO_EVENT_WIFI_STA_GOT_IP, ARDUINO_EVENT_WIFI_STA_DISCONNECTED };
 struct arduino_event_info_t { struct { int reason = 0; } wifi_sta_disconnected; };
-enum { WIFI_REASON_AUTH_EXPIRE = 2, WIFI_REASON_ASSOC_LEAVE = 8, WIFI_REASON_HANDSHAKE_TIMEOUT = 15, WIFI_REASON_BEACON_TIMEOUT = 200, WIFI_REASON_NO_AP_FOUND = 201 };
+enum { WIFI_REASON_AUTH_EXPIRE = 2, WIFI_REASON_ASSOC_LEAVE = 8, WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT = 15, WIFI_REASON_BEACON_TIMEOUT = 200, WIFI_REASON_NO_AP_FOUND = 201 };
 
 struct Radio {
   std::map<std::string, std::string> air;  // networks in range: name -> password
@@ -36,7 +36,7 @@ struct Radio {
     if (lateAddress && millis() >= lateAddress) { lateAddress = 0; if (gotIp) gotIp(ARDUINO_EVENT_WIFI_STA_GOT_IP, {}); }
     if (busy && !hangs && millis() - since > 1500) {
       if (!air.count(wanted)) { state = WL_NO_SSID_AVAIL; busy = false; lost(WIFI_REASON_NO_AP_FOUND); }
-      else if (air[wanted] != password) { if (!rejectsEarly) state = WL_DISCONNECTED; busy = false; lost(rejectsEarly ? WIFI_REASON_AUTH_EXPIRE : WIFI_REASON_HANDSHAKE_TIMEOUT); }
+      else if (air[wanted] != password) { if (!rejectsEarly) state = WL_DISCONNECTED; busy = false; lost(rejectsEarly ? WIFI_REASON_AUTH_EXPIRE : WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT); }
       else if (millis() - since > 2500) { state = WL_CONNECTED; joined = wanted; busy = false; if (gotIp) gotIp(ARDUINO_EVENT_WIFI_STA_GOT_IP, {}); }
       else if (!downAt) state = WL_IDLE_STATUS;
     }

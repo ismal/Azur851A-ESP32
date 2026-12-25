@@ -17,7 +17,7 @@ class Element {
   }
   // A single-line text field drops line breaks; a slider gives its value as text.
   get value() { return this.raw; } set value(v) { this.raw = String(v).replace(/[\r\n]/g, ''); }
-  get textContent() { return this.text; } set textContent(t) { this.text = String(t); this.children = []; }
+  get textContent() { return this.text; } set textContent(t) { this.writes = (this.writes || 0) + 1; this.text = String(t); this.children = []; }
   setAttribute() {} getAttribute() {} setPointerCapture(id) { this.captured = id; } focus() {} blur() {} contains() { return false; }
   after(e) { e.below = this; } scrollIntoView() { this.scrolledTo = this.text; }
   getBoundingClientRect() { return { left: 0, right: 100, top: 0, bottom: 50 }; }
@@ -247,6 +247,19 @@ const tests = {
   async 'after an outage, Power switches on'() {
     const p = new Page(); await p.run(2000); Object.assign(p.state, { power: -1, mute: -1, noReply: true, volTarget: -1 }); await p.run(5000); p.state.noReply = false; await p.run(2000);
     p.$('power').fire('click'); p.$('mute').fire('click'); await p.run(100); check('on and muted', p.sent('power')[0].v === '1' && p.sent('mute')[0].v === '1');
+  },
+  async 'a tap during an outage does not turn the next one around'() {
+    const p = new Page(); await p.run(2000); Object.assign(p.state, { power: -1, mute: -1, noReply: true }); await p.run(2000); const tap = () => { p.$('power').fire('click'); p.$('mute').fire('click'); };
+    tap(); await p.run(5000); tap(); await p.run(5000); check('alternates while nothing is known', p.sent('mute').map(c => c.v).join() === '1,0');
+    tap(); await p.run(3000); p.state.noReply = false; await p.run(3000); tap(); await p.run(100); check('on and muted', p.sent('power').at(-1).v === '1' && p.sent('mute').at(-1).v === '1');
+  },
+  async 'every wrong password gets a reaction'() {
+    const p = new Page(url => url === '/api/wifi/unlock' ? [401, 'Wrong password.'] : null); await p.run(2500); const before = () => p.$('wMsg').writes || 0;
+    for (const key of ['wrong1234', 'wrong5678']) { const n = before(); p.$('uKey').value = key; p.$('uF').fire('submit'); await p.run(100); check(key, before() > n && p.$('wMsg').textContent === 'Wrong password.'); }
+  },
+  async 'polling leaves texts that stay the same alone'() {
+    const p = new Page(); p.state.names = ['CD']; await p.run(3000); const count = () => ['vol', 'power', 'in1', 'in5'].map(id => p.$(id).writes).join(); const n = count();
+    await p.run(5000); check('untouched', count() === n); p.state.volume = p.state.volTarget = 41; await p.run(1500); check('changed', p.$('vol').textContent === '41');
   },
   async 'a disabled slider does not miss the end of a press'() {
     const p = new Page(); p.state.volTarget = -1; await p.run(2000); const s = p.$('volS'); check('disabled', s.disabled);

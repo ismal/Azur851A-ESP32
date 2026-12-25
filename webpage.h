@@ -69,6 +69,7 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-
 #err{display:none;background:#3a1715;border-color:var(--warn)}
 .info{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;font-size:.9rem}
 .info span:nth-child(odd){color:var(--dim)}
+.info span,#wMsg{word-break:break-word}
 details{margin-top:4px}
 summary{cursor:pointer;color:var(--dim);min-height:44px;display:flex;align-items:center;-webkit-tap-highlight-color:transparent}
 summary::-webkit-details-marker{display:none}
@@ -93,7 +94,8 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 #wList button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
 #wList span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #wMsg{margin-top:10px}
-#wMsg:empty,[hidden]{display:none!important}
+#wMsg:empty{margin:0}  /* not hidden, or a screen reader may miss the text that appears */
+[hidden]{display:none!important}
 .warn{color:var(--warn);font-size:.9rem}
 #uF{margin-top:10px}
 #wMsg.bad{color:var(--warn)}
@@ -480,6 +482,7 @@ function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;wPlace($
 document.querySelectorAll('#wAll details').forEach(d=>d.addEventListener('toggle',()=>{if(!d.open&&d.contains($('wMsg')))wPlace($('wInfo'),false);}));
 // Returns the reply, or nothing after showing what went wrong.
 async function wPost(path,body={}){
+  wMsg('');  // so that the same answer twice is still seen as an answer
   try{
     const r=await wReq(path,body);if(r.ok)return r;
     if(r.status===401)wLock('');
@@ -595,6 +598,8 @@ function volUsable(yes){
 
 function render(j){
   if(j.seq<since){since=0;$('log').textContent='';}
+  // What was asked for while the amp didn't answer says nothing about how it came back.
+  if(S.noReply&&!j.noReply)TOGGLES.forEach(k=>delete asked[k]);
   S=j;
   document.body.classList.toggle('standby',j.power===0);
   const link=$('link'),ok=j.rxAge>=0&&!j.noReply;
@@ -604,7 +609,7 @@ function render(j){
 
   const p=$('power');
   p.classList.toggle('on',j.power===1);
-  p.textContent=j.power===1?'\u23FB On':j.power===0?'\u23FB Standby':'\u23FB Power';
+  setText(p,j.power===1?'\u23FB On':j.power===0?'\u23FB Standby':'\u23FB Power');
 
   $('volS').max=j.volLimit;
   // volTarget is the level that changes start from, volume the last one the amp reported.
@@ -613,14 +618,14 @@ function render(j){
   const ask=ok&&level<0&&!j.ramp&&j.power!==0;  // nothing known yet, and the amp is there to be asked
   $('volHint').hidden=!ask;$('volS').hidden=ask;
   if(!busy('volS')||!certain){
-    $('vol').textContent=fmtVol(level);
+    setText($('vol'),fmtVol(level));
     $('vol').classList.toggle('up',j.ramp>0);$('vol').classList.toggle('down',j.ramp<0);
     $('volS').value=Math.max(level,0);
   }
   press($('mute'),j.mute===1);
 
   TOGGLES.forEach(k=>{const a=asked[k];if(a&&j[k]>=0&&(j[k]===a.v||Date.now()-a.t>2000))delete asked[k];});
-  for(let i=1;i<=7;i++){const b=$('in'+i);b.textContent=j.names[i-1]||NAMES[i-1];press(b,j.input===i);}
+  for(let i=1;i<=7;i++){const b=$('in'+i);setText(b,j.names[i-1]||NAMES[i-1]);press(b,j.input===i);}
   const bal=$('bal');
   if(picking&&inputSettled(j))picking=null;
   const hasBal=j.input===1||j.input===2;

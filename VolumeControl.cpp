@@ -333,7 +333,7 @@ void VolumeControl::loop() {
     if (elsewhere_ || from_ != sent_ || s.volume != sent_) {
       holdDirection_ = 0;
       failed();
-      forget();
+      if (s.volume <= limit_) forget();  // above it, limitLoop() has to see that and finds out
       relearn_ = true;
     }
   }

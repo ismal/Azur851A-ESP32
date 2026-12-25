@@ -103,7 +103,8 @@ or the slider until you know why.
 7. While muted, press **−**. If that switches the sound back on, remember that the volume buttons also unmute your amp.
 8. Unmute, press **+** once, then hold it for a second: it goes up a few steps and stops when you let go.
 9. Put the amp in standby and switch it on again: the volume buttons still work.
-10. Stop the music and turn the knob just above `VOLUME_LIMIT`: the ESP32 turns it back down.
+10. Stop the music and turn the knob just above `VOLUME_LIMIT`: the ESP32 turns it back down to
+    the limit, which is loud. **Turn the volume down again before you play music.**
 
 ### Status LED
 
