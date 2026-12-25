@@ -223,7 +223,7 @@ void WifiSetup::loop() {
     }
   } else if (connected_) {
     if (!up) {
-      if (trial_ == TRIAL_OK) trial_ = TRIAL_NONE;  // no longer true
+      trial_ = TRIAL_NONE;  // no longer true
       startAttempt(ssid_, password_);
     }
   } else if (ssid_.length() && now - attemptMs_ > RETRY_MS && !apInUse() &&

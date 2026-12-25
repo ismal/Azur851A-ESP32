@@ -108,6 +108,9 @@ void testReconnecting() {
   // The phone drops off while a wrong password is tried: the access point stays long enough to see what went wrong
   { fresh(); WifiSetup w; WiFi.clients = 1; setUpHome(w); run(w, 5); w.pageUsed(); w.connectTo("Nope", "whatever1"); run(w, 15); WiFi.clients = 0; run(w, 15);
     CHECK(w.connected() && w.apActive()); WiFi.clients = 1; run(w, 20); CHECK(w.apActive()); run(w, 60); CHECK(!w.apActive()); }
+  // An old failure is not shown again in a later outage
+  { fresh(); WifiSetup w; setUpHome(w); run(w, 70); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(w.connected()); CHECK(says(w, "\"trial\":\"failed\"")); run(w, 3600);
+    WiFi.air.clear(); run(w, 40); CHECK(w.apActive()); CHECK(says(w, "\"trial\":\"\"")); }
   // The clock wraps around
   uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
   WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;

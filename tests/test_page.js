@@ -18,7 +18,7 @@ class Element {
   // A single-line text field drops line breaks; a slider gives its value as text.
   get value() { return this.raw; } set value(v) { this.raw = String(v).replace(/[\r\n]/g, ''); }
   get textContent() { return this.text; } set textContent(t) { this.text = String(t); this.children = []; }
-  setAttribute() {} getAttribute() {} setPointerCapture() {} focus() {} blur() {} contains() { return false; }
+  setAttribute() {} getAttribute() {} setPointerCapture(id) { this.captured = id; } focus() {} blur() {} contains() { return false; }
   after(e) { e.below = this; } scrollIntoView() { this.scrolledTo = this.text; }
   getBoundingClientRect() { return { left: 0, right: 100, top: 0, bottom: 50 }; }
   append(...e) { this.children.push(...e); } appendChild(e) { this.children.push(e); }
@@ -236,6 +236,11 @@ const tests = {
       s.fire('keydown', { key: 'ArrowUp' }); s.value = 46; s.fire('input'); await p.run(100); check(why + ', keys work', p.sent('volume').length === n + 1);
       s.fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.run(100); check(why + ', a new drag works', p.sent('volume').length === n + 2);
     }
+  },
+  async 'a disabled slider does not miss the end of a press'() {
+    const p = new Page(); p.state.volTarget = -1; await p.run(2000); const s = p.$('volS'); check('disabled', s.disabled);
+    s.fire('pointerdown', { pointerId: 5 }); check('will hear the release', s.captured === 5);
+    p.state.volTarget = 50; await p.run(2000); s.fire('keydown', { key: 'ArrowUp' }); s.value = 51; s.fire('input'); await p.run(100); check('keys work', p.sent('volume').length === 1);
   },
   async 'a tap on the slider with a second finger does nothing'() {
     const p = new Page(); await p.run(2000); const s = p.$('volS'), finger = { isPrimary: false, pointerId: 7, pointerType: 'touch' };

@@ -128,9 +128,9 @@ void VolumeControl::learnLoop() {
   } else if (since(learnMs_) > REPLY_MS) {  // no answer, give up
     // An amp that is at 0 can't go down, and may not say anything then. Going to 1 gets it
     // out of there. If it wasn't at 0 after all, that only makes it quieter. One that has
-    // answered Volume Stop before would do so at 0 too, so it is probably just not listening
-    // now. But that answer may have been a misunderstanding: after a few more tries, go to 1.
-    const bool atZero = learn_ == LEARN_NUDGE && (++nudgesMissed_ >= (answersStop_ ? 4 : 2) || (!answersStop_ && nudgedFrom_ == 0));
+    // answered Volume Stop before is probably just not listening now, unless it was at 0 before.
+    const bool atZero = learn_ == LEARN_NUDGE &&
+                        (++nudgesMissed_ >= 2 ? !answersStop_ || lastLevel_ == 0 : !answersStop_ && nudgedFrom_ == 0);
     const bool up = wantSteps_ > 0 || holdDirection_ > 0;
     learn_ = LEARN_NO;
     forget();
@@ -330,7 +330,7 @@ void VolumeControl::loop() {
     inFlight_ = false;
     // Not confirmed. That is normal for the level the amp was already at. Otherwise
     // find out what the level is now.
-    if (elsewhere_ || s.volume != sent_) {
+    if (elsewhere_ || from_ != sent_ || s.volume != sent_) {
       holdDirection_ = 0;
       failed();
       forget();

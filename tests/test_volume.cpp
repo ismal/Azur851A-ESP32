@@ -383,8 +383,14 @@ void testSlowTaps() {
   // The amp ignores commands for a while, for example when it starts: + must not end up at 1
   for (int gap : { 400, 1000, 1500, 2500 }) { Rig r; r.control.step(1); r.run(5000); const int at = r.amp.volume; r.amp.deaf = true; int lowest = at;
     for (int ms = 0; ms < 9000; ms++) { if (ms == 4000) r.amp.deaf = false; if (ms % gap == 0) r.control.step(1); r.run(1); lowest = std::min(lowest, r.amp.volume); } CHECK(lowest >= at - 1); CHECK(r.amp.volume > at); }
+  // The same for longer, or with taps long ago
+  for (int deaf = 5000; deaf < 16000; deaf += 700) { Rig r(96, 40); r.control.step(1); r.run(5000); r.amp.deaf = true; int lowest = 41;
+    for (int ms = 0; ms < deaf + 6000; ms++) { if (ms == deaf) r.amp.deaf = false; if (ms % 1000 == 0) r.control.step(1); r.run(1); lowest = std::min(lowest, r.amp.volume); } CHECK(lowest >= 40); CHECK(r.amp.volume > 41); }
+  // Two changes, and then both the reply to the first and the second change itself get lost: stay muted
+  { Rig r(96, 10); r.learn(); r.amp.mutedReplies = true; r.control.set(90); r.run(100); r.amp.losesFrames = 1; r.control.set(10); r.control.setMute(false); r.run(100); r.amp.mutedReplies = false; r.run(12000);
+    CHECK(std::count(r.amp.got.begin(), r.amp.got.end(), "#1,12,0") == 0); CHECK(r.known() == r.amp.volume); }
   // An amp that says nothing at 0, but once seemed to answer Volume Stop: + must get it out of there
-  { Rig r(96, 5); r.amp.instantDown = true; r.amp.stopReplies = false; r.amp.silentAtZero = true; r.control.step(-1); r.run(20); r.amp.say("#4,16,%02d\r", 5); r.run(6000); r.amp.volume = 0; r.run(60000);
+  { Rig r(96, 5); r.amp.instantDown = true; r.amp.stopReplies = false; r.amp.silentAtZero = true; r.control.step(-1); r.run(20); r.amp.say("#4,16,%02d\r", 5); r.run(6000); r.amp.turnKnob(0); r.run(60000);
     for (int i = 0; i < 7; i++) { r.control.step(1); r.run(5000); } CHECK(r.amp.volume >= 1 && r.amp.volume <= 6); }
   // A second large change while the first is under way, on an amp that moves slowly and only reports the end
   { Rig r(96, 10); r.learn(); r.amp.msPerStep = 40; r.amp.passing = false; r.control.set(90); r.run(3000); r.amp.highest = 10; r.control.set(10); r.control.setMute(false); r.run(1600);

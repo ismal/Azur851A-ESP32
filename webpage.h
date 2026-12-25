@@ -351,8 +351,8 @@ function dragSlider(id,shown,change,keysJump=false){
   };
   s.addEventListener('pointerdown',e=>{
     if(e.button)return;
-    down.add(e.pointerId);if(g||s.disabled)return;
-    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY,w:innerWidth};s.setPointerCapture(e.pointerId);
+    down.add(e.pointerId);s.setPointerCapture(e.pointerId);if(g||s.disabled)return;
+    cur=+s.value;g={id:e.pointerId,x:e.clientX,y:e.clientY,w:innerWidth};
   });
   s.addEventListener('pointermove',e=>{
     if(!g||e.pointerId!==g.id)return;
@@ -371,7 +371,7 @@ function dragSlider(id,shown,change,keysJump=false){
   // The browser's own idea of the position: overruled as long as a finger or mouse button is
   // down, also after the drag was cancelled. Otherwise (keyboard,
   // screen reader) accepted in small steps only, and up by at most 30 for a key that is held.
-  s.addEventListener('keydown',()=>keyT=Date.now());
+  s.addEventListener('keydown',()=>{keyT=Date.now();down.clear();});
   s.addEventListener('input',()=>{
     if(!g)cur=latest();
     if(!g&&!down.size&&!s.disabled&&Date.now()-ended>700){
