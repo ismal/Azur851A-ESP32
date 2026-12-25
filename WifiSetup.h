@@ -59,6 +59,7 @@ private:
   bool wasConnected_ = false;
   bool unsaved_ = false;
   std::atomic<bool> gotAddress_{false};  // since the start of this attempt; set by the WiFi task
+  std::atomic<bool> notFound_{false};    // the same: why joining failed last
   uint32_t downMs_ = 0;               // last time that this attempt had no connection
   bool apOn_ = false;
   bool apWanted_ = false;             // on, or should be

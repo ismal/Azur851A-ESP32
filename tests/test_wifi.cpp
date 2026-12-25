@@ -111,6 +111,15 @@ void testReconnecting() {
   // An old failure is not shown again in a later outage
   { fresh(); WifiSetup w; setUpHome(w); run(w, 70); w.connectTo("Nope", "whatever1"); run(w, 30); CHECK(w.connected()); CHECK(says(w, "\"trial\":\"failed\"")); run(w, 3600);
     WiFi.air.clear(); run(w, 40); CHECK(w.apActive()); CHECK(says(w, "\"trial\":\"\"")); }
+  // The connection drops right after a change: the result and the access point stay for whoever waits for it
+  for (bool works : { true, false }) { fresh(); WifiSetup w; setUpHome(w); if (!works) { run(w, 70); w.connectTo("Nope", "whatever1"); run(w, 5); for (int i = 0; i < 40 && !w.connected(); i++) run(w, 1); }
+    WiFi.air.clear(); run(w, 2); WiFi.air["Home"] = "homepass1"; run(w, 12); CHECK(w.connected()); CHECK(says(w, works ? "\"trial\":\"ok\"" : "\"trial\":\"failed\"")); CHECK(w.apActive() == works); run(w, 70); CHECK(!w.apActive()); }
+  // It worked, but the network is gone for good: don't go on saying that it worked
+  { fresh(); WifiSetup w; setUpHome(w); WiFi.air.clear(); run(w, 40); CHECK(says(w, "\"trial\":\"\"")); CHECK(w.apActive()); }
+  // Moved house: the old network isn't there, and the password of the new one is mistyped
+  for (bool early : { true, false }) { fresh(); { WifiSetup w; setUpHome(w); } WiFi = Radio(); WiFi.rejectsEarly = early; WiFi.air["New"] = "newpass12"; WifiSetup w; w.begin(); run(w, 25); CHECK(w.apActive());
+    w.connectTo("New", "newpass13"); run(w, 25); CHECK(says(w, "Check the password")); w.connectTo("Nwe", "newpass12"); for (int i = 0; i < 2500; i++) { fakeMs += 10; WiFi.tick(); WiFi.lost(WIFI_REASON_ASSOC_LEAVE); w.loop(); } CHECK(says(w, "Network not found"));
+    WiFi.hangs = true; w.connectTo("New", "newpass12"); run(w, 25); CHECK(says(w, "Check the password")); }
   // The clock wraps around
   uint32_t ms = fakeMs; fresh(); WiFi.air.clear(); fakeMs = 0xFFFFFFFF - 5000; flash.data["net/sta"] = std::string("\x04") + "Homehomepass1";
   WifiSetup w2; w2.begin(); run(w2, 30); CHECK(w2.apActive()); WiFi.air["Home"] = "homepass1"; run(w2, 60); CHECK(w2.connected()); fakeMs = ms;

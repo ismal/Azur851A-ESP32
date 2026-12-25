@@ -38,8 +38,8 @@ class Page {
     this.state = { volume: 50, volTarget: 50, volLimit: 60, ramp: 0, power: 1, mute: 0, tape: 0, direct: 0, input: 1, names: [], rxAge: 1, seq: 0, log: [], error: 0 };
     const page = this, now = () => this.now, later = repeat => (f, ms = 0) => { this.timers.push({ id: ++this.timerId, at: this.now + ms, f, repeat: repeat && ms }); return this.timerId; };
     const clear = id => { this.timers = this.timers.filter(t => t.id !== id); };
-    const get = id => this.elements[id] ||= new Element();
-    this.document = Object.assign(new Element(), { getElementById: get, createElement: t => new Element(t), querySelectorAll: () => [], body: new Element(), hidden: false, activeElement: null });
+    const made = [], get = id => made.find(e => e.id === id) || (this.elements[id] ||= new Element());  // also those that the script creates
+    this.document = Object.assign(new Element(), { getElementById: get, createElement: t => { const e = new Element(t); if (made.length < 500) made.push(e); return e; }, querySelectorAll: () => [], body: new Element(), hidden: false, activeElement: null });
     this.window = new Element();
     class FakeDate extends Date { static now() { return now(); } }
     this.context = vm.createContext({
@@ -236,6 +236,17 @@ const tests = {
       s.fire('keydown', { key: 'ArrowUp' }); s.value = 46; s.fire('input'); await p.run(100); check(why + ', keys work', p.sent('volume').length === n + 1);
       s.fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.run(100); check(why + ', a new drag works', p.sent('volume').length === n + 2);
     }
+  },
+  async 'inputs and their names'() {
+    const p = new Page(); p.state.names = ['CD', '<b>x</b>']; p.state.input = 2; await p.run(2000);
+    check('names on the buttons', p.$('in1').textContent === 'CD' && p.$('in2').textContent === '<b>x</b>' && p.$('in3').textContent.length > 0);
+    check('selected', p.$('in2').classList.contains('active') && !p.$('in1').classList.contains('active')); check('names to edit', p.$('nm1').value === 'CD' && p.$('nm3').value === '');
+    p.$('in1').fire('click'); await p.run(100); check('chosen', p.sent('input').map(c => c.v).join() === '1');
+    p.$('nm3').value = 'Radio'; p.$('nm3').fire('input'); await p.run(3000); check('not overwritten while editing', p.$('nm3').value === 'Radio');
+  },
+  async 'after an outage, Power switches on'() {
+    const p = new Page(); await p.run(2000); Object.assign(p.state, { power: -1, mute: -1, noReply: true, volTarget: -1 }); await p.run(5000); p.state.noReply = false; await p.run(2000);
+    p.$('power').fire('click'); p.$('mute').fire('click'); await p.run(100); check('on and muted', p.sent('power')[0].v === '1' && p.sent('mute')[0].v === '1');
   },
   async 'a disabled slider does not miss the end of a press'() {
     const p = new Page(); p.state.volTarget = -1; await p.run(2000); const s = p.$('volS'); check('disabled', s.disabled);

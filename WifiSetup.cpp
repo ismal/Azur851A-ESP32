@@ -91,7 +91,12 @@ void WifiSetup::begin() {
   apPassword_ = prefs_.getString("appass", DEFAULT_AP_PASSWORD);
 
   WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t) { gotAddress_ = true; }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
-  WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t) { gotAddress_ = false; }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  // WiFi.status() can't tell why it failed: for some reasons it stays what it was.
+  WiFi.onEvent([this](arduino_event_id_t, arduino_event_info_t info) {
+    gotAddress_ = false;
+    const int reason = info.wifi_sta_disconnected.reason;
+    if (reason != WIFI_REASON_ASSOC_LEAVE) notFound_ = reason == WIFI_REASON_NO_AP_FOUND;  // not our own disconnect()
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   WiFi.persistent(false);         // this class remembers the network itself
   WiFi.setAutoReconnect(false);   // and reconnects itself
   WiFi.setHostname(HOSTNAME);
@@ -127,7 +132,7 @@ void WifiSetup::startAttempt(const String& ssid, const String& password) {
   tryPassword_ = password;
   attempting_ = true;
   connected_ = false;
-  gotAddress_ = false;
+  gotAddress_ = notFound_ = false;
   attemptMs_ = joinMs_ = downMs_ = millis();
   Serial.printf("Connecting to WiFi '%s'\n", trySsid_.c_str());
   WiFi.begin(trySsid_.c_str(), tryPassword_.length() ? tryPassword_.c_str() : nullptr);
@@ -144,8 +149,8 @@ void WifiSetup::onJoined() {
     trial_ = TRIAL_OK;
     unsaved_ = !saveNetwork();
     stopApLater();
-  } else if (trial_ == TRIAL_FAILED) {
-    stopApLater();  // leave some time to read why it failed
+  } else if (trial_ != TRIAL_NONE) {
+    stopApLater();  // leave some time to read the result
   } else {
     stopAp();
   }
@@ -157,19 +162,20 @@ void WifiSetup::stopApLater() {
 }
 
 void WifiSetup::onAttemptFailed() {
-  const bool notFound = WiFi.status() == WL_NO_SSID_AVAIL;
   attempting_ = false;
   attemptMs_ = millis();
   WiFi.disconnect();
   Serial.printf("Could not join '%s'\n", trySsid_.c_str());
   if (trial_ == TRIAL_RUNNING) {
     trial_ = TRIAL_FAILED;
-    trialError_ = notFound ? "Network not found. It must be a 2.4 GHz network in range."
+    trialError_ = notFound_ ? "Network not found. It must be a 2.4 GHz network in range."
                            : "Could not join. Check the password. The network must use WPA2 or newer.";
     if (ssid_.length() && (!apOn_ || !apInUse())) {  // go back to the network that worked before
       startAttempt(ssid_, password_);
       return;
     }
+  } else if (trial_ == TRIAL_OK) {
+    trial_ = TRIAL_NONE;  // no longer true
   }
   startAp();
 }
@@ -223,7 +229,7 @@ void WifiSetup::loop() {
     }
   } else if (connected_) {
     if (!up) {
-      trial_ = TRIAL_NONE;  // no longer true
+      if (now - attemptMs_ > AP_LINGER_MS) trial_ = TRIAL_NONE;  // someone may still be waiting for the result
       startAttempt(ssid_, password_);
     }
   } else if (ssid_.length() && now - attemptMs_ > RETRY_MS && !apInUse() &&

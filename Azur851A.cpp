@@ -20,6 +20,7 @@ void Azur851A::loop() {
       rxLen_ = 0;
       rxBuf_[rxLen_++] = c;
     } else if (c == '\r' || c == '\n') {
+      while (rxLen_ > 1 && rxBuf_[rxLen_ - 1] == ' ') rxLen_--;  // the amp may pad with spaces
       if (rxLen_ > 0) {
         rxBuf_[rxLen_] = '\0';
         handleLine(rxBuf_);
@@ -113,6 +114,10 @@ void Azur851A::checkLink() {
       state_.volume = UNKNOWN;
       state_.volumeFresh = false;
       state_.volumeRamp = 0;
+      // It may come back in standby and not muted. The page asks for the opposite of what is
+      // known, so with an old state Power and Mute would do nothing, however often they're tapped.
+      if (state_.power == 1) state_.power = UNKNOWN;
+      state_.mute = UNKNOWN;
     }
   }
 

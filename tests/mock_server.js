@@ -68,7 +68,7 @@ function command(p) {
     if (p.has('was') && (amp.noReply || amp.volume < 0 || amp.ramp || amp.volume !== +p.get('was')))
       return [409, 'The volume was just changed, try again.'];
     setVolume(v);
-  } else if (c === 'volstep') setVolume((amp.volume < 0 ? 20 : amp.volume) + v);
+  } else if (c === 'volstep') { if (!amp.noReply) setVolume((amp.volume < 0 ? 20 : amp.volume) + v); }
   else if (c === 'volup' || c === 'voldown') { ramp = c === 'volup' ? 1 : -1; rampEnds = Date.now() + 700; holdId = p.get('id'); }
   else if (c === 'volhold') { if (ramp && holdId === p.get('id')) rampEnds = Date.now() + 700; }
   else if (c === 'volstop') { if (!p.has('id') || holdId === p.get('id')) ramp = 0; }

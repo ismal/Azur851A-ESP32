@@ -127,6 +127,9 @@ void testLostConnection() {
   { Rig r; r.learn(); r.hold(1, 500); r.amp.mutedReplies = true; int at = r.amp.volume;
     r.hold(1, 5000); CHECK(r.amp.volume <= at + 4); CHECK(r.driver.state().volume == -1); }
   // The cable is out while someone turns the amp down from 55 to 10, then - is pressed
+  // The amp may come back in another state, so on and muted are forgotten, but not that it was in standby
+  for (int power : { 0, 1 }) { Rig r; r.learn(); r.amp.say("#4,11,%d\r", power); r.amp.say("#4,12,%d\r", 1); r.run(5); CHECK(r.driver.state().power == power && r.driver.state().mute == 1);
+    r.amp.unplugged = true; r.run(15000); CHECK(r.driver.state().noReply); CHECK(r.driver.state().power == (power ? -1 : 0)); CHECK(r.driver.state().mute == -1); }
   for (int outage : { 9000, 30000, 600000 }) {
     Rig r(96, 55); r.learn(); CHECK(r.known() == 55);
     r.amp.unplugged = true; r.amp.volume = r.amp.highest = 10; r.run(outage); CHECK(r.known() == -1);
@@ -480,6 +483,7 @@ int inputs = 0, lastBalanced = -1;
 int logged = 0;
 
 void testReplies() {
+  { Rig r; r.amp.say("#4,13,42  \r"); r.run(5); CHECK(r.known() == 42); r.amp.say("# \r"); r.run(5); CHECK(r.known() == 42); }  // padded with spaces
   inputs = logged = 0;
   { Rig r; r.learn(); r.amp.port.feed("#4,13,999\r#4,13,\r#4,13,3x\r#4,13\r#4,16,\r"); r.run(5); CHECK(r.driver.state().volume == 30); }
   // Noise is no sign of life

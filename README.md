@@ -60,19 +60,21 @@ Don't use the pins labelled TX/RX (GPIO43/44): the chip prints its boot log on t
    for uploads over WiFi. Without one they are switched off.
 4. **Tools → Board → esp32 → Waveshare ESP32-S3-Zero**. Check these settings:
    - USB CDC On Boot: **Enabled**
-   - Flash Size: 4MB, Partition Scheme: Default 4MB with spiffs (1.2MB APP)
+   - Partition Scheme: Default 4MB with spiffs (1.2MB APP)
 5. Choose the COM port and upload. If the port doesn't appear or the upload fails, hold **BOOT**, plug in the USB-C
    cable, release BOOT, upload, then press **RESET**.
-6. Continue with the WiFi setup below. The Serial Monitor (115200 baud) shows the ESP32's IP address.
+6. Continue with the WiFi setup below. After that the ESP32 needs power all the time, for example from a USB charger.
 
 ### WiFi setup
 
 1. On your phone or PC, join the WiFi network **`CA851A`** with password **`cambridge-audio`**.
-2. Open `http://192.168.4.1`. If the phone warns that this network has no internet, stay connected.
+2. Open `http://192.168.4.1`. If the phone warns that this network has no internet, stay connected. If the page doesn't open,
+   switch off mobile data.
 3. In the **WiFi** section at the top enter the same password to unlock the settings. Press **Search for networks**, choose yours, enter its password and press **Connect**.
    The ESP32 only supports 2.4 GHz networks. The details are saved once the connection has worked.
 4. Join your own network again and open `http://azur851a.local`, or the address the page showed.
-   `CA851A` switches off a minute later.
+   `CA851A` switches off a minute later. If neither works, look for `azur851a` in your router's list of devices, or open the
+   Serial Monitor (115200 baud) and press **RESET**: the address appears as soon as the ESP32 is connected.
 5. Change the `CA851A` password in the **WiFi** section, which is now folded away further down the page. The default one is
    public, and this password also protects the WiFi settings and the factory reset.
 
@@ -85,14 +87,23 @@ the WiFi section or, if you can't get in or forgot the password, hold the **BOOT
 
 ### First use with your amp
 
-The simulated amp in the tests is based on the protocol document, which leaves some things open. So the first time, start at a low
-volume and check these, with the serial log open on the page:
+The simulated amp in the tests is based on the protocol document, which leaves some things open. So check these once, in this
+order, with the serial log open on the page. Start with the volume low and no music. If something is different, don't use **+**
+or the slider until you know why.
 
-1. **Ping amp** is answered.
-2. **Mute** really mutes. The document contradicts itself about the direction. If it works backwards, swap the values in
-   `Azur851A::setMute()` before using the rest, because unmuting would then happen at the wrong moment too.
-3. **−** makes it one step quieter, and the volume on the page matches the amp's display.
-4. While muted, press **−**: the amp should stay muted.
+1. **Ping amp** is answered. If not, check the wiring.
+2. Turn the knob a step up and down: the volume on the page matches the amp's display.
+3. Send `#1,16,` with the raw command box. An answer like `#4,16,30` is best: the ESP32 can then always ask for the volume. Without
+   it, it sometimes has to turn the volume down a step to find out.
+4. Press **−**: one step quieter. If nothing happens, or only sometimes, the amp may need more time between commands: change `TX_GAP_MS`
+   in `Azur851A.h` from 40 to 100.
+5. Drag the slider down a little. The volume should jump, or move there without stopping half way.
+6. Play soft music. **Mute** really mutes. The document contradicts itself about the direction. If it works backwards, swap the
+   values in `Azur851A::setMute()` before using the rest, because unmuting would then happen at the wrong moment too.
+7. While muted, press **−**. If that switches the sound back on, remember that the volume buttons also unmute your amp.
+8. Unmute, press **+** once, then hold it for a second: it goes up a few steps and stops when you let go.
+9. Put the amp in standby and switch it on again: the volume buttons still work.
+10. Stop the music and turn the knob just above `VOLUME_LIMIT`: the ESP32 turns it back down.
 
 ### Status LED
 
@@ -109,8 +120,8 @@ volume and check these, with the serial log open on the page:
 Brightness is set by `LED_BRIGHTNESS` in `config.h`.
 
 No extra libraries are needed. If you set `OTA_PASSWORD` in `secrets.h`, you can also update over WiFi after the first
-upload: the board appears as a network port named `azur851a` in Arduino IDE. Without a password this is switched off,
-because anyone on your network could replace the firmware.
+upload: the board appears as a network port named `azur851a` in Arduino IDE. If an upload fails half way, the old firmware keeps running: just
+try again. Without a password this is switched off, because anyone on your network could replace the firmware.
 
 ## Using it
 
