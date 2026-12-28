@@ -146,7 +146,7 @@ progress{width:100%;height:12px;margin-top:10px;accent-color:var(--acc)}
   <p class="warn" id="wLost" hidden>This network could not be saved, so the ESP32 will forget it at the next restart. Try connecting to it again.</p>
   <form id="uF">
     <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password" required></label>
-    <span class="hint">Needed to change these settings. It is the password you join <span class="apn"></span> with.</span>
+    <span class="hint">The password of the ESP32's own network, not of your home WiFi and not the update password. <span id="uHint"></span></span>
     <label class="check"><input type="checkbox" data-show="uKey">Show password</label>
     <button>Unlock settings</button>
   </form>
@@ -195,7 +195,7 @@ progress{width:100%;height:12px;margin-top:10px;accent-color:var(--acc)}
   <form id="fwF">
     <label>Firmware file (.bin)<input type="file" id="fwFile" accept=".bin" required></label>
     <label>Update password<input type="password" id="fwKey" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" required></label>
-    <span class="hint">The <code>OTA_PASSWORD</code> from <code>secrets.h</code>.</span>
+    <span class="hint">The <code>OTA_PASSWORD</code> from <code>secrets.h</code>, not the one of the WiFi section.</span>
     <label class="check"><input type="checkbox" data-show="fwKey">Show password</label>
     <button id="fwGo">Update</button>
   </form>
@@ -524,6 +524,7 @@ function wRender(j){
   fillRows($('wInfo'),rows);
   if(first&&!j.ssid){$('err').after($('wifiC'));$('wifiC').open=$('wSet').open=true;}  // first start: setup comes first
   $('wGo').disabled=j.trial==='running';setText($('wGo'),j.trial==='running'?'Connecting\u2026':'Connect');$('wScan').disabled=scanning||j.trial==='running';
+  setText($('uHint'),j.apDefault?'It is still the default one from the README.':'It was changed on this page, so it is no longer the default one. Forgot it? Hold the BOOT button of the ESP32 for 10 seconds: that erases all its settings.');
   $('wWarn').hidden=!j.apDefault||!j.ssid;$('wLost').hidden=!j.unsaved;
   if(j.trial!==wPrevTrial){
     if(j.trial==='running')wMsg('Connecting to '+j.trialSsid+'\u2026 This page may lose contact for a moment. If it doesn\u2019t come back, join that network on this device and open http://'+j.host+'.local.');

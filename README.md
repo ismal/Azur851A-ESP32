@@ -67,6 +67,13 @@ If your network can't be reached for about 20 seconds, `CA851A` comes back so yo
 another network. The ESP32 keeps trying your network, with a pause of 30 seconds, except while someone on `CA851A` is using the page.
 The first device that joins `CA851A` also gets 5 minutes to open the page.
 
+There are two passwords, and neither is the one of your home WiFi:
+
+| Password | What it opens | Where you set it |
+|---|---|---|
+| `CA851A` password | the `CA851A` network, the WiFi settings and the factory reset | **WiFi** section; until then it is the default one above |
+| Update password | firmware updates over WiFi | `OTA_PASSWORD` in `secrets.h`, see [below](#uploads-over-wifi-optional) |
+
 **Factory reset** erases the WiFi network, the `CA851A` password, the input names, and the balanced choice and Direct setting of each input stored in the ESP32. Use the button in
 the WiFi section or, if you can't get in or forgot the password, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
 

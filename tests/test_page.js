@@ -306,6 +306,10 @@ const tests = {
     const p = new Page(); Object.assign(p.state, { volume: 59, volTarget: 59 }); await p.run(2000); const tap = b => { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); };
     tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); tap('volUp'); check('not right after minus', !p.$('toast').textContent); await p.run(2500); tap('volUp'); check('says so', p.$('toast').textContent.includes('\u221236 dB'));
   },
+  async 'the WiFi section says which password it wants'() {
+    const p = new Page(); p.wifi.apDefault = true; p.$('wifiC').open = true; await p.run(2500); check('default', p.$('uHint').textContent.includes('still the default'));
+    p.wifi.apDefault = false; await p.run(12000); check('changed', p.$('uHint').textContent.includes('no longer the default') && p.$('uHint').textContent.includes('BOOT'));
+  },
   async 'WiFi setup tells what to do next, and nothing that is no longer true'() {
     const p = new Page(); Object.assign(p.wifi, { ssid: '', connected: false, ap: true, apDefault: true }); p.$('wifiC').open = true; await p.run(2500); check('no warning yet', p.$('wWarn').hidden);
     Object.assign(p.wifi, { trial: 'running', trialSsid: 'Home' }); await p.run(2500); check('advice', p.$('wMsg').textContent.includes('open http://azur851a.local'));
