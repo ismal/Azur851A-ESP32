@@ -76,6 +76,7 @@ struct IPAddress {
 struct HardwareSerial {
   std::deque<char> in;
   std::string out;
+  bool emptyLines = false;  // the sink also gets those
   std::function<void(std::string)> sink;
   void begin(int, int = 0, int = 0, int = 0) {}
   void setRxBufferSize(int) {}
@@ -85,7 +86,7 @@ struct HardwareSerial {
   int read() { char c = in.front(); in.pop_front(); return c; }
   void print(char c) {
     if (c != '\r') { out += c; return; }
-    if (sink && !out.empty()) sink(out);
+    if (sink && (!out.empty() || emptyLines)) sink(out);
     out.clear();
   }
   void print(const char* t) { while (*t) print(*t++); }

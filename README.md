@@ -14,7 +14,7 @@ Open `http://azur851a.local` (or the ESP32's IP) on any phone or PC to control:
 
 - Power, volume (slider, tap to step, hold to ramp), mute
 - Input 1–7 (balanced or unbalanced for inputs 1 and 2), input up/down, tape monitor
-- Balance, Direct mode, and bass and treble (a real 851A may refuse those two, see [Using it](#using-it))
+- Balance and Direct mode (bass and treble only with the knobs on the amp, see [Using it](#using-it))
 - Speakers A / A+B / B, LCD brightness
 - Input names (sent to the amp, remembered by the ESP32)
 - WiFi setup from the web page: search for networks, join one, change the setup password, factory reset
@@ -67,7 +67,7 @@ If your network can't be reached for about 20 seconds, `CA851A` comes back so yo
 another network. The ESP32 keeps trying your network, with a pause of 30 seconds, except while someone on `CA851A` is using the page.
 The first device that joins `CA851A` also gets 5 minutes to open the page.
 
-**Factory reset** erases the WiFi network, the `CA851A` password, the input names and the balanced choice stored in the ESP32. Use the button in
+**Factory reset** erases the WiFi network, the `CA851A` password, the input names, and the balanced choice and Direct setting of each input stored in the ESP32. Use the button in
 the WiFi section or, if you can't get in or forgot the password, hold the **BOOT** button for 10 seconds while the ESP32 is running (the LED turns white).
 
 ## Wiring (ESP32-S3-Zero)
@@ -120,25 +120,26 @@ Brightness is set by `LED_BRIGHTNESS` in `config.h`.
 This has not been tried on a real amp yet, so check these once, in this order, with `VOLUME_LIMIT` at 40 and the serial log open on the
 page. Use speakers, not headphones, and don't play music yet. If something is different, don't use **+** or the slider until you know why.
 
-**The amp normally shows its volume in dB, and there 0 is the loudest.** Start near **-80 dB**, which should be about 16 on the page.
+**The amp normally shows its volume in dB, and there 0 is the loudest.** Start near **-80 dB**.
+The page shows dB too. The serial log, the raw commands and `VOLUME_LIMIT` count from 0 to 96 instead: that is the dB value plus 96, so 40 is -56 dB.
 
 1. Switch the amp on: in standby it may not answer. Press **Ping amp**: the dot next to the title turns green. If not, swap pins 2 and 3.
-2. Make the amp show 0 to 96, like the page: with the amp already on, hold **Mode** until its menu appears, switch **VOL DB** off, change nothing
-   else and press **Mode** to leave. Don't hold Mode while you switch on the mains: that opens a service menu. Turn the knob a step up and
-   down: the page shows the same number as the amp. If the amp stays in dB, the number on the page should be the dB value plus 96, so 40 is -56 dB.
-3. Send `#1,16,` with the raw command box. An answer like `#4,16,30` is best: the ESP32 can then always ask for the volume. Without
-   it, it sometimes has to turn the volume down a step to find out.
-4. With the volume at 5 or more, press **−**: one step quieter. If nothing happens, or only sometimes, the amp may need more time between
+2. Turn the knob a step up and down: the page shows the same dB value as the amp. If the amp shows a number from 0 to 96 instead, it can be
+   changed: with the amp already on, hold **Mode** until its menu appears, switch **VOL DB** on, change nothing else and press **Mode** to
+   leave. Don't hold Mode while you switch on the mains: that opens a service menu.
+3. Send `#1,16,` with the raw command box. The answer `#4,16,` or `#4,16,30` is fine. The ESP32 asks this before it changes the
+   volume. If there is no answer, or `#5,08`, **−** and **+** don't work.
+4. With the volume at -90 dB or louder, press **−**: one step quieter. If nothing happens, or only sometimes, the amp may need more time between
    commands: change `TX_GAP_MS` in `Azur851A.h` from 40 to 100.
 5. Drag the slider down a little. The volume should jump, or move there without stopping half way.
-6. Play soft music. **Mute** really mutes, and pressing it again brings the sound back. If it works backwards, swap `MUTE_ON` and `MUTE_OFF`
-   in `Azur851A.h` before using the rest, because unmuting would then happen at the wrong moment too.
-7. While muted, press **−**. If that switches the sound back on, remember that the volume buttons also unmute your amp.
+6. Play soft music. **Mute** really mutes, and pressing it again brings the sound back. Some amps have the two commands for that the other way
+   round. The ESP32 notices that by itself at the first press, which can then take a second.
+7. While muted, press **−**: the sound comes back, one step quieter than before. **+** does the same, one step louder.
 8. Unmute, press **+** once, then hold it for a second: it goes up a few steps and stops when you let go.
 9. Press **Mute**, put the amp in standby and switch it on again: the volume returns to its old level, and **Mute** and the volume buttons still
    work. If the page has Mute wrong, press Mute on the amp's remote twice: the amp then reports it.
-10. Stop the music and turn the knob a few steps above 40: the ESP32 turns it back down to 40.
-11. Set `VOLUME_LIMIT` to the highest volume you want (it was 60) and upload again. **Turn the volume down before you play music.**
+10. Stop the music and turn the knob a few steps above -56 dB: the ESP32 turns it back down to -56 dB.
+11. Set `VOLUME_LIMIT` to the highest volume you want (it was 60, which is -36 dB) and upload again. **Turn the volume down before you play music.**
 12. The amp normally goes to standby by itself after 30 minutes without music. Check that it still does, and stays there: the ESP32
     contacts it every few seconds, and the document doesn't say whether that keeps it awake.
 
@@ -148,16 +149,21 @@ page. Use speakers, not headphones, and don't play music yet. If something is di
   **Ping amp** to request the software and protocol versions. A reply confirms the wiring is correct.
 - **Status starts as "–".** The protocol has no commands to read the amp's settings. The amp only reports
   a setting when it changes, whether from the front panel, the IR remote or this UI. Each field fills in the first time that setting
-  changes. Nudging the volume and touching each control once fills in
+  changes. Turning the volume knob and touching each control once fills in
   most of it. Headphones and the A-BUS source can only be changed at the amp.
-- **Bass and treble may not work.** They are in Cambridge Audio's document, but
-  [another project](https://github.com/errestan/cambridge-audio-azur-851) found that a real 851A refuses them. The page then says
-  "Amplifier reported: Command number unknown". That does no harm.
+- **Direct** is a separate setting for each input in the amp, and the protocol has no command to read it. The ESP32 remembers what the amp last reported
+  for each input and shows that when you switch. Until then the page says "Not known yet for this input". If Direct was changed at the amp while
+  the ESP32 was off, the page can be wrong until you press Direct.
+- **Bass and treble** can only be set with the knobs on the amp, and only work while Direct is off. Cambridge Audio's document lists commands for
+  them, but [another project](https://github.com/errestan/cambridge-audio-azur-851) found that a real 851A refuses those and never reports the
+  settings, so they aren't on the page.
 - **Volume:** every change is a single "go to this level" command, so the volume stays where it is if the browser, WiFi, ESP32 or cable
-  fails. One hold raises it by at most 30 steps. `VOLUME_LIMIT` in `config.h` (60 of 96, use 96 for no limit) caps every change and turns
+  fails. One hold raises it by at most 30 steps. `VOLUME_LIMIT` in `config.h` (60 of 96, which is -36 dB; use 96 for no limit) caps every change and turns
   the amp back down if it goes above it. Someone at the amp or with its remote can still go above it for a moment, and an ESP32 that is off can't
   limit anything. An input set to **FIXED INP** in the amp's menu has a fixed level: neither the volume controls nor the limit work there.
-- **Unknown volume:** until the amp has reported its volume the slider is disabled. Tap **−** or **+** to find it out. That can take a few taps.
+- **Unknown volume:** until the amp has reported its volume the slider is disabled. The amp can't be asked for it, so after
+  a restart of the ESP32 turn the volume knob on the amp a little, or switch the amp off and on.
+- **dB or 0–96:** the page always shows dB. What the amp itself shows is a setting of the amp: **VOL DB** in its System Configure menu.
 - **Unmuting** waits until a volume change that you asked for just before is confirmed. If that fails, the amp stays muted: press Mute again.
 - **Sliders** follow the distance you drag. Touching the track or scrolling the page over them does nothing.
 - **Balanced inputs:** for inputs 1 and 2 the ESP32 remembers whether you last used the balanced or the unbalanced socket,
@@ -170,8 +176,15 @@ More about the volume, the HTTP API for scripts and Home Assistant, the protocol
 
 ## Uploads over WiFi (optional)
 
-Copy `secrets.example.h` to `secrets.h` (git-ignored) and set `OTA_PASSWORD`, best before the first upload. After that the board appears as a
-network port named `azur851a` in the Arduino IDE. If an upload fails half way, the old firmware keeps running: just try again. Without a
+Copy `secrets.example.h` to `secrets.h` (git-ignored) and set `OTA_PASSWORD`, best before the first upload. After that there are two ways:
+
+- **From the Arduino IDE:** the board appears as a network port named `azur851a`.
+- **From the web page:** in the IDE choose **Sketch → Export Compiled Binary**. Open **Firmware update** at the bottom of the page, choose
+  `Azur851A-ESP32.ino.bin` from the new `build` folder, enter the password and press **Update**. The other files there, such as `merged.bin`,
+  are for the USB cable and the page refuses them. Don't share these files, because your password is in them.
+
+Your settings are kept. If an upload fails half way, the old firmware keeps running: just try again. If a new firmware starts but doesn't work,
+you need the USB cable. Keep the Partition Scheme the same: it can only be changed with the cable. Without a
 password this is switched off, because anyone on your network could replace the firmware.
 
 If you add or remove `secrets.h` later, also change something in `config.h`, such as a space in a comment: otherwise the Arduino IDE may not

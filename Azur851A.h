@@ -31,6 +31,7 @@ public:
     int8_t headphones = UNKNOWN;   // 0 out, 1 in
     int8_t abusInput = UNKNOWN;    // 1..7, 8 = tape monitor
     int8_t direct = UNKNOWN;       // 0 off, 1 on
+    int8_t inputDirect[7] = { UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN, UNKNOWN };  // the amp keeps it per input
     String softwareVersion;
     String protocolVersion;
     String inputNames[8];          // 1..7 + tape monitor
@@ -40,7 +41,6 @@ public:
     bool noReply = false;          // the amp stopped answering
     uint32_t volumeMs = 0;         // the level is at most this old: the message may have waited to be read
     uint32_t stopReports = 0;      // counts the levels reported with "volume stopped"
-    uint32_t idleStops = 0;        // the same, only when the volume was not moving
     uint32_t pongs = 0;            // counts the replies to ping()
   };
 
@@ -65,17 +65,13 @@ public:
   bool setTapeMonitor(bool on);
   bool setPower(bool on);
   // As a command, 0 mutes and 1 unmutes. The amp reports it the other way round.
-  static constexpr char MUTE_ON = '0', MUTE_OFF = '1';
-  bool setMute(bool on);
-  bool muting() const {              // a command to mute is still waiting to be sent
-    const char mute[] = { '#', '1', ',', '1', '2', ',', MUTE_ON, '\0' };
-    for (uint8_t i = 0; i < txCount_; i++) if (txQueue_[(txHead_ + i) % TX_QUEUE_LEN] == mute) return true;
-    return false;
-  }
+  bool setMute(bool on);             // checks that it happened, see muteReported()
+  bool mutes(char data) const { return data == muteOn_; }  // what "#1,12,<data>" does
+  // A command to mute is still waiting to be sent, or to be confirmed
+  bool muting() const { return muteWanted_ == 1 && (state_.mute != 1 || muteQueued_ > 0); }
   bool setVolume(int level);         // 0..96
   // There is no volumeUp(): the amp would keep raising the volume until it gets
   // Volume Stop. See VolumeControl, which also enforces the volume limit.
-  bool volumeDown();                 // ramps until volumeStop()
   bool volumeStop();
   void stopNow();                    // Volume Stop straight to the port, before a restart
   bool setBalance(int level);        // 0..16, 8 = centre
@@ -102,7 +98,6 @@ public:
   // possible at this instant (try again in the next loop, with the level of that moment).
   bool setVolumeNow(int level);
   bool volumeStopNow();
-  bool nudgeDownNow();               // Volume Down and Volume Stop, inseparable
 
   // Queues a complete frame such as "#1,20,2" unchecked.
   bool sendRaw(const String& line);
@@ -113,6 +108,7 @@ private:
   static const uint8_t TX_QUEUE_LEN = 16;
   static const uint32_t TX_GAP_MS = 40;
   static const uint32_t REPLY_MS = 1500;
+  static const uint32_t MUTE_REPLY_MS = 600;  // the amp takes 150 ms
   static const uint32_t HEARTBEAT_MS = 5000;
   static const size_t RX_BUF_LEN = 32;
 
@@ -125,8 +121,13 @@ private:
   bool handleSetupReply(int number, const char* data);
   bool handleUpdate(int number, const char* data);
   bool handleVolume(const char* data);
+  void setLevel(int level);
+  void muteReported();
+  void checkMute();
+  void muteAgain();
+  void inputChanged(int input);
   void checkLink();
-  void heardFromAmp();
+  void heardFromAmp(bool error);
 
   HardwareSerial* port_ = nullptr;
   State state_;
@@ -149,5 +150,23 @@ private:
   enum Link { LINK_IDLE, LINK_WAITING, LINK_PINGED } link_ = LINK_IDLE;
   uint32_t linkMs_ = 0;              // when the unanswered frame was sent
   uint8_t pings_ = 0;                // unanswered in a row
+  int8_t beforeZero_ = UNKNOWN;      // the level before the last report of 0 ...
+  uint32_t zeroMs_ = 0;              // ... and when that came
+  bool zeroIgnored_ = false;         // it belongs to a mute that still has to be confirmed
+  char muteOn_ = '1';                // the data that mutes, until the amp turns out to have it the other way round
+  bool muteLearned_ = false;         // the amp has shown which one it is
+  char muteSent_ = '1';              // the data that was sent last
+  int8_t muteWanted_ = UNKNOWN;      // what was asked for, until that is confirmed
+  uint8_t muteRetries_ = 0;
+  uint8_t muteQueued_ = 0;           // commands that are still to be sent ...
+  uint8_t muteUnanswered_ = 0;       // ... and to be answered
+  uint32_t muteMs_ = 0;              // when the last one was sent
+  uint32_t levelMs_ = 0;             // when the last "go to level" was sent, which can unmute too
+  bool stopPending_ = false;         // an error is about the Volume Stop that was sent last
+  bool directAsked_ = false;         // Direct was sent, its report is still to come
+  bool directEarly_ = false;         // Direct was reported, but not because it was asked for
+  int8_t directBefore_ = UNKNOWN;    // what inputDirect was until that report
+  uint32_t directMs_ = 0;
+  bool starting_ = false;            // nothing but errors from the amp so far
   uint8_t quietPongs_ = 0;           // replies to ping() still to come
 };

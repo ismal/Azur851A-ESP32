@@ -5,15 +5,16 @@
 // when a phone, the WiFi, this ESP32 or the serial cable fails, or when someone uses
 // the knob or the IR remote at the same moment:
 //
-//  - The amp's Volume Up command is never used, because it keeps going until it is
-//    stopped. Every change that was asked for is a "go to level" command, and nothing
+//  - The amp's Volume Up and Volume Down commands are never used, because they keep going
+//    until they are stopped. Every change that was asked for is a "go to level" command, and nothing
 //    goes above the limit.
 //  - Relative changes (taps, holds, dragging the slider) and the limit are worked out at
 //    the instant of sending, from the level that the amp reported last. They never wait
 //    in the queue, and the next one waits until the amp has confirmed this one.
 //  - If that report is more than a moment old, the amp is asked first. It has no command
-//    for that, but answers Volume Stop with its level. If it doesn't, the volume is
-//    turned down a little, which is reported. Such an amp isn't asked again for 2 s.
+//    for that, but answers Volume Stop, some with their level. If there is no level in
+//    the answer, the last report still counts, because the amp reports every step. If there
+//    is no answer, or nothing was reported before, nothing changes until the amp reports a level.
 //  - Unmuting waits until a volume change that was asked for before it is confirmed, and
 //    is cancelled if that change doesn't happen. It also waits for the end of a hold on "-".
 //  - The volume is not raised while a command to mute is still waiting to be sent.
@@ -52,16 +53,17 @@ private:
   bool known(int& level) const;
   void sent(int level, int before);
   bool wanted() const { return wantSet_ || wantSteps_ || holdDirection_; }
-  bool settled() const { return !(wantSet_ || wantSteps_ || inFlight_ || limiting_ || holdDirection_ < 0); }
+  bool settled() const { return !(wantSet_ || wantSteps_ || inFlight_ || holdDirection_ < 0 || amp_.state().volume > limit_); }
   void drop();
   void failed();
   uint32_t replyTime(int from) const;
   void forget();
   bool learn();
-  bool nudge();
+  void giveUp();
   void learnLoop();
   void expire();
   void unmuteLoop();
+  void wantSound();
   void limitLoop();
   void changeLoop();
   void handleReport(int level);
@@ -72,7 +74,7 @@ private:
   static const uint32_t REPLY_STEP_MS = 60;   // ...plus this for every step, in case it moves gradually
   static const uint32_t STOP_REPLY_MS = 300;  // and answer Volume Stop within this time
   static const uint32_t VERIFY_MS = 500;      // ask again if the last report is older
-  static const uint32_t NUDGE_VERIFY_MS = 2000;  // the same, if this amp never answers Volume Stop
+  static const uint32_t UNMUTE_MS = 300;      // a volume change unmutes a real 851A, which it reports within 150 ms
   static const uint32_t SETTLE_MS = 150;      // the limiter first looks this long if the volume is going down
   static const uint32_t WANT_MS = 3000;       // a change that had to wait longer is dropped
   static const int MAX_HOLD_UP_STEPS = 30;    // one hold can't raise the volume further than this
@@ -103,24 +105,22 @@ private:
   uint32_t stepMs_ = 0;
 
   // Finding out the level
-  enum Learn { LEARN_NO, LEARN_STOP, LEARN_NUDGE } learn_ = LEARN_NO;
+  enum Learn { LEARN_NO, LEARN_STOP } learn_ = LEARN_NO;
   uint32_t learnMs_ = 0;
-  uint32_t learnReports_ = 0, learnStops_ = 0, learnIdleStops_ = 0, learnPongs_ = 0;
-  bool stoppedAgain_ = false;
+  uint32_t learnReports_ = 0, learnStops_ = 0, learnPongs_ = 0;
   uint32_t pongMs_ = 0;           // when the second question was answered, 0 = not yet
   bool relearn_ = false;          // find out the level as soon as there is room in the queue
-  int nudgedFrom_ = -1;           // the level before it was turned down a little to find out, -1 = unknown or not
-  bool stopMissed_ = false;       // Volume Stop wasn't answered the last time
-  bool answersStop_ = false;      // but it has been answered before, while nothing was moving
-  uint8_t nudgesMissed_ = 0;      // times that turning it down wasn't answered either
+  uint8_t stopsMissed_ = 0;       // times in a row that Volume Stop wasn't answered
 
   uint32_t seenReports_ = 0;
   uint32_t reportMs_ = 0;         // when the last report was handled
   int lastLevel_ = 0;
   bool rising_ = false;           // the last report was higher than the one before
 
-  bool limiting_ = false;         // it was above the limit
-  uint8_t limitNudges_ = 0;       // times it was turned down to see if it still is
+  bool limitAsked_ = false;       // above the limit, and the amp was asked if it still is
+  bool sound_ = false;            // - or + was pressed while it was muted: that must unmute it
+  bool keepMuted_ = false;        // the other way round: Mute was pressed while a change was still waiting
+  uint32_t soundMs_ = 0;          // since when the amp could have done that by itself
   bool unmute_ = false;           // unmute when the volume has settled
   bool wasLost_ = false;
 };

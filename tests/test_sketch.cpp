@@ -1,6 +1,7 @@
 // Tests the web requests, by running the whole sketch with simulated hardware.
 #include "testing.h"
 #include <algorithm>
+const char* testOtaPassword = "ota p+ss%";
 #include "sketch.inc"
 
 std::vector<std::string> sent;  // what the amp received
@@ -65,7 +66,7 @@ void testGaveUp() {
 }
 
 void testValues() {
-  CHECK(request("GET /", {}) == 200); CHECK(server.replyHeaders["X-Frame-Options"] == "DENY");
+  CHECK(request("GET /", {}) == 200); CHECK(server.replyHeaders["X-Frame-Options"] == "DENY"); CHECK(server.replyHeaders["Cache-Control"] == "no-store");
   sent.clear();
   for (const char* c : { "power", "mute", "volume", "volstep", "balance", "bass", "treble", "input", "tape", "lcd", "speakers", "direct" }) {
     CHECK(command({ { "c", c } }) == 400);
@@ -125,6 +126,15 @@ void testBalancedInputs() {
   CHECK(state("\"storeError\":0")); flash.broken = true; Serial1.feed("#4,01,1\r"); run(5); flash.broken = false; CHECK(state("\"storeError\":1"));
 }
 
+void testDirectPerInput() {
+  Serial1.feed("#4,03,\r#4,26,1\r"); run(2100); CHECK(state("\"direct\":1")); CHECK(flash.data["azur851a/direct3"] == "1");
+  Serial1.feed("#4,04,\r"); run(5); CHECK(state("\"direct\":-1")); Serial1.feed("#4,26,0\r"); run(2100); CHECK(flash.data["azur851a/direct4"] == "0");
+  int writes = flash.writes; Serial1.feed("#4,03,\r"); run(2100); CHECK(state("\"direct\":1")); CHECK(flash.writes == writes);
+  // After a restart
+  for (int8_t& d : amp.state().inputDirect) d = -1; loadDirect();
+  Serial1.feed("#4,04,\r"); run(5); CHECK(state("\"direct\":0")); Serial1.feed("#4,03,\r"); run(5); CHECK(state("\"direct\":1")); CHECK(amp.state().inputDirect[6] == -1);
+}
+
 void testSettingsPassword() {
   const char* routes[] = { "POST /api/wifi/unlock", "POST /api/wifi/scan", "POST /api/wifi/connect", "POST /api/wifi/ap", "POST /api/factory-reset" };
   Fields fields = { { "ssid", "Evil" }, { "pass", "evilevil" }, { "start", "1" } };
@@ -147,6 +157,68 @@ void testSettingsPassword() {
   CHECK(admin("POST /api/wifi/unlock", right) == 401); CHECK(admin("POST /api/wifi/unlock", { { "key", "my own password" } }) == 200);
 }
 
+// ---- Firmware updates ----
+
+std::string firmware(size_t size) {
+  std::string f(size, 'x'); f[0] = (char)0xE9; f.replace(32, 4, "\x32\x54\xCD\xAB"); return f;
+}
+const Fields UPDATE = { { "X-Azur851A", "1" }, { "X-Update-Key", "ota%20p%2Bss%25" } };
+
+// Sends a file like the real server does. lostAt: the connection is lost after that many bytes.
+int upload(const std::string& file, Fields headers = UPDATE, size_t lostAt = std::string::npos, std::function<void()> meanwhile = {}) {
+  const char* route = "POST /api/update";
+  static HTTPRaw raw;
+  server.args = {}; server.headers = headers; server.host = "azur851a.local"; server.sender.ip.id = sender; server.code = 0; server.text = "";
+  server.bodySize = (int)file.size(); server.body = &raw; raw.status = RAW_START; raw.totalSize = raw.currentSize = 0;
+  auto& data = server.dataRoutes.at(route); data();
+  while (raw.totalSize < file.size()) {
+    raw.currentSize = std::min(sizeof(raw.buf), file.size() - raw.totalSize);
+    if (raw.totalSize + raw.currentSize > lostAt) { raw.currentSize = 0; raw.status = RAW_ABORTED; data(); server.body = nullptr; return 0; }
+    memcpy(raw.buf, file.data() + raw.totalSize, raw.currentSize); raw.totalSize += raw.currentSize; raw.status = RAW_WRITE; fakeMs += 10;
+    if (meanwhile) meanwhile();
+    data();
+  }
+  raw.status = RAW_END; data(); server.body = nullptr; server.routes.at(route)();
+  return server.code;
+}
+bool nothingInstalled() { return !Update.installed && Update.size == 0 && ESP.restarts == 0; }
+
+void testUpdate() {
+  run(61000); const std::string good = firmware(5000), key = "X-Update-Key", check = "POST /api/update/check";
+  Fields wrong = UPDATE, none = UPDATE, foreign = UPDATE, noHeader = UPDATE; wrong[key] = "cambridge-audio"; none.erase(key); foreign["Origin"] = "http://evil.example"; noHeader.erase("X-Azur851A");
+  CHECK(state("\"update\":1")); CHECK(state("\"built\":\"")); CHECK(server.text.find("ota p") == std::string::npos);
+  // Who may do it
+  CHECK(request(check.c_str(), {}, UPDATE) == 200); CHECK(request(check.c_str(), {}, none) == 401); CHECK(request(check.c_str(), {}, wrong) == 401); CHECK(request(check.c_str(), {}, noHeader) == 403);
+  CHECK(request(check.c_str(), {}, UPDATE, "evil.example") == 403);
+  CHECK(upload(good, foreign) == 403); CHECK(upload(good, noHeader) == 403); CHECK(upload(good, none) == 401); CHECK(upload(good, wrong) == 401);
+  CHECK(Update.written.empty() && nothingInstalled());
+  // Guessing. The password of the WiFi settings is another one, and doesn't start the count again.
+  for (int i = 0; i < 5; i++) { upload(good, wrong); admin("POST /api/wifi/unlock", { { "key", DEFAULT_AP_PASSWORD } }); }
+  CHECK(server.code == 200); CHECK(upload(good) == 429); CHECK(request(check.c_str(), {}, UPDATE) == 429); CHECK(Update.written.empty() && nothingInstalled());
+  run(61000); CHECK(request(check.c_str(), {}, UPDATE) == 200);
+  // Files that must not be installed
+  std::string usb = firmware(5000); usb[32] = 0x50; CHECK(upload(usb) == 400); CHECK(nothingInstalled());  // the one for address 0x0
+  CHECK(upload(std::string(5000, 'x')) == 400); CHECK(upload(firmware(5000).substr(0, 35)) == 400); CHECK(upload("") == 400); CHECK(nothingInstalled());
+  CHECK(upload(firmware(1966081)) == 400); CHECK(server.text.find("Bad Size") != std::string::npos); CHECK(nothingInstalled());
+  CHECK(upload(good.substr(0, 4000) + "damaged") == 400); CHECK(server.text.find("refused") != std::string::npos); CHECK(nothingInstalled());
+  Update.broken = true; CHECK(upload(good) == 500); CHECK(server.text.find("Write Failed") != std::string::npos); Update.broken = false; CHECK(nothingInstalled());
+  // A lost connection leaves nothing behind, and neither does a form
+  CHECK(upload(good, UPDATE, 3000) == 0); CHECK(nothingInstalled());
+  Fields form = UPDATE; form["Content-Type"] = "multipart/form-data; boundary=x"; server.headers = form; server.dataRoutes.at("POST /api/update")(); server.routes.at("POST /api/update")();
+  CHECK(server.code == 400 && nothingInstalled());
+  // A held button stops, the limit still works and the amp's reports are read during an upload
+  CHECK(command({ { "c", "volume" }, { "v", "20" } }) == 200); run(500); CHECK(command({ { "c", "volup" }, { "id", "77" } }) == 200); run(200);
+  const int at = ampVolume; int part = 0;
+  CHECK(upload(good + std::string(600000, 'y') + "damaged", UPDATE, std::string::npos, [&] { if (++part == 200) { CHECK(ampVolume <= at + 1); ampVolume = 90; Serial1.feed("#4,13,90\r"); } }) == 400);
+  CHECK(part > 400 && ampVolume <= VOLUME_LIMIT);
+  // Without a password in secrets.h it is off, also for an empty one
+  testOtaPassword = ""; Fields empty = UPDATE; empty[key] = ""; CHECK(upload(good, empty) == 403); CHECK(upload(good) == 403); CHECK(state("\"update\":0")); testOtaPassword = "ota p+ss%"; CHECK(nothingInstalled());
+  // And a good one
+  sent.clear(); CHECK(upload(good) == 200); CHECK(Update.installed && Update.written == good); CHECK(ESP.restarts == 1); CHECK(sent.back() == "#1,16,"); ESP.restarts = 0;
+  // The next request doesn't get the answer to this one
+  server.headers = form; server.routes.at("POST /api/update")(); CHECK(server.code == 400 && ESP.restarts == 0);
+}
+
 void testFactoryReset() {
   Fields key = { { "key", "my own password" } };
   flash.broken = true; CHECK(admin("POST /api/factory-reset", key) == 500); CHECK(ESP.restarts == 0); flash.broken = false;
@@ -167,6 +239,8 @@ int main() {
   testVolume();
   testTooManyCommands();
   testBalancedInputs();
+  testDirectPerInput();
+  testUpdate();
   testSettingsPassword();
   testFactoryReset();
   return finish("web requests");

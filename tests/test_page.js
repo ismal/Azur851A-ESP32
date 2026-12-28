@@ -43,12 +43,24 @@ class Page {
     this.window = new Element();
     class FakeDate extends Date { static now() { return now(); } }
     this.context = vm.createContext({
-      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x' }, window: { PointerEvent: old ? undefined : 1 }, innerWidth: 390,
+      document: this.document, Date: FakeDate, AbortController, URLSearchParams, console, confirm: () => true, location: { host: 'x', reload: () => { this.reloads = (this.reloads || 0) + 1; } }, Response, TextDecoder,
+      // Uploads: this.upload(file, headers) returns [status, text], nothing if the connection is lost, or a promise of either.
+      XMLHttpRequest: class {
+        constructor() { this.upload = {}; this.headers = {}; }
+        open(method, url) { this.url = method + ' ' + url; } setRequestHeader(k, v) { this.headers[k] = v; }
+        async send(file) {
+          this.upload.onprogress({ loaded: file.size / 2 });
+          const reply = await page.upload(file, this.headers, this.url);
+          if (!reply) return this.onerror();
+          [this.status, this.responseText] = reply; this.onload();
+        }
+      }, window: { PointerEvent: old ? undefined : 1 }, innerWidth: 390,
       setTimeout: later(false), setInterval: later(true), clearTimeout: clear, clearInterval: clear,
       addEventListener: (n, f) => this.window.addEventListener(n, f),
       fetch: (url, options = {}) => new Promise((resolve, reject) => {
         options.signal?.addEventListener('abort', () => reject(new Error('aborted')));
         const fields = Object.fromEntries(options.body || []);
+        (page.urls ||= []).push(url);
         if (options.method === 'POST') page.commands.push(url === '/api/cmd' ? fields : { url, ...fields });
         const reply = ([status, text]) => resolve({ ok: status === 200, status, text: async () => text });
         const own = answer?.call(page, url, fields);
@@ -95,7 +107,7 @@ const tests = {
     check('two changes', p.commands.length === 1 && p.commands[0].v === '10');
     release(); await p.settle(); release(); p.drag('volS', 140); await p.run(1000);
     check('nothing after the refusal', p.sent('volume').length === 1);
-    check('shows the reported level again', p.$('vol').textContent === '50');
+    check('shows the reported level again', p.$('vol').textContent === '\u221246');
   },
   async 'a drag says which level it started from'() {
     const p = new Page(); await p.run(2000);
@@ -105,7 +117,7 @@ const tests = {
   },
   async 'a drag starts from the level on its way, not from the last report'() {
     const p = new Page(); p.state.volume = 50; p.state.volTarget = 40; await p.run(2000);
-    check('shows it', p.$('vol').textContent === '40' && p.$('volS').value === '40');
+    check('shows it', p.$('vol').textContent === '\u221256' && p.$('volS').value === '40');
     p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 145); await p.settle();
     check('was', p.sent('volume')[0].was === '40' && p.sent('volume')[0].v === '39');
   },
@@ -216,13 +228,14 @@ const tests = {
       check(what + ' after ' + status, list(p) === 'mute1' + (status === 200 || sent.includes('-') || what === 'dragDown' ? ',' + sent : ''));
     }
   },
-  async 'tone sliders only follow a deliberate drag'() {
-    const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8 }); p.$('bassS').max = 30; await p.run(2000);
-    const s = p.$('bassS'), finger = { pointerType: 'touch' }, move = (x, y) => s.fire('pointermove', { clientX: x, clientY: y, ...finger });
-    s.fire('pointerdown', { clientX: 280, clientY: 0, ...finger }); s.value = 28; s.fire('input'); s.fire('pointerup', finger); await p.run(100); check('tap', !p.commands.length && s.value === '15');
+  async 'the balance only follows a deliberate drag'() {
+    const p = new Page(); p.state.balance = 8; p.$('balS').max = 16; await p.run(2000);
+    const s = p.$('balS'), finger = { pointerType: 'touch' }, move = (x, y) => s.fire('pointermove', { clientX: x, clientY: y, ...finger });
+    s.fire('pointerdown', { clientX: 280, clientY: 0, ...finger }); s.value = 15; s.fire('input'); s.fire('pointerup', finger); await p.run(100); check('tap', !p.commands.length && s.value === '8');
     s.fire('pointerdown', { clientX: 280, clientY: 0, ...finger }); move(283, -20); move(290, -60); s.fire('pointercancel', finger); await p.run(100); check('scroll', !p.commands.length);
-    s.fire('pointerdown', { clientX: 100, clientY: 0, ...finger }); move(110, 2); move(130, 3); await p.run(100); check('drag', p.sent('bass').map(c => c.v).join() === '17'); s.fire('pointerup', finger);
-    await p.run(3000); s.value = 16; s.fire('input'); await p.run(100); check('keyboard', p.sent('bass').map(c => c.v).join() === '17,16');
+    s.fire('pointerdown', { clientX: 100, clientY: 0, ...finger }); move(110, 2); move(150, 3); await p.run(100); check('drag', p.sent('balance').map(c => c.v).join() === '10'); s.fire('pointerup', finger);
+    await p.run(3000); s.value = 9; s.fire('input'); await p.run(100); check('keyboard', p.sent('balance').map(c => c.v).join() === '10,9');
+    p.$('balC').fire('click'); await p.run(100); check('centre', p.sent('balance').map(c => c.v).join() === '10,9,8');
   },
   async 'keys move the volume in small steps, and not without end'() {
     const p = new Page(); p.state.volume = p.state.volTarget = 10; p.$('volS').max = 96; await p.run(2000); const s = p.$('volS');
@@ -270,7 +283,7 @@ const tests = {
   },
   async 'polling leaves texts that stay the same alone'() {
     const p = new Page(); p.state.names = ['CD']; await p.run(3000); const count = () => ['vol', 'power', 'in1', 'in5'].map(id => p.$(id).writes).join(); const n = count();
-    await p.run(5000); check('untouched', count() === n); p.state.volume = p.state.volTarget = 41; await p.run(1500); check('changed', p.$('vol').textContent === '41');
+    await p.run(5000); check('untouched', count() === n); p.state.volume = p.state.volTarget = 41; await p.run(1500); check('changed', p.$('vol').textContent === '\u221255');
   },
   async 'a disabled slider does not miss the end of a press'() {
     const p = new Page(); p.state.volTarget = -1; await p.run(2000); const s = p.$('volS'); check('disabled', s.disabled);
@@ -281,17 +294,17 @@ const tests = {
     const p = new Page(); await p.run(2000); const s = p.$('volS'), finger = { isPrimary: false, pointerId: 7, pointerType: 'touch' };
     s.fire('pointerdown', { clientX: 180, ...finger }); s.value = 58; s.fire('input'); s.fire('pointerup', finger); s.value = 58; s.fire('input'); await p.run(100); check('tap', !p.sent('volume').length);
   },
-  async 'Home and End work for the tone, not for the volume'() {
-    const p = new Page(); Object.assign(p.state, { bass: 15, treble: 15, balance: 8, volume: 30, volTarget: 30 }); p.$('bassS').max = 30; await p.run(2000);
-    for (const [id, v] of [['bassS', 0], ['volS', 0]]) { const s = p.$(id); s.fire('keydown', { key: 'Home' }); s.value = v; s.fire('input'); await p.run(100); }
-    check('bass', p.sent('bass').map(c => c.v).join() === '0'); check('volume', !p.sent('volume').length);
+  async 'Home and End work for the balance, not for the volume'() {
+    const p = new Page(); Object.assign(p.state, { balance: 8, volume: 30, volTarget: 30 }); p.$('balS').max = 16; await p.run(2000);
+    for (const [id, v] of [['balS', 0], ['volS', 0]]) { const s = p.$(id); s.fire('keydown', { key: 'Home' }); s.value = v; s.fire('input'); await p.run(100); }
+    check('balance', p.sent('balance').map(c => c.v).join() === '0'); check('volume', !p.sent('volume').length);
   },
   async 'a browser without pointer events can use the buttons'() {
     const p = new Page(null, true); await p.run(2000); p.$('volUp').fire('click'); p.$('volDn').fire('click'); await p.run(100); check('both', p.sent('volstep').map(c => c.v).join() === '1,-1');
   },
   async 'says that the limit is reached'() {
     const p = new Page(); Object.assign(p.state, { volume: 59, volTarget: 59 }); await p.run(2000); const tap = b => { p.$(b).fire('pointerdown'); p.$(b).fire('pointerup'); };
-    tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); tap('volUp'); check('not right after minus', !p.$('toast').textContent); await p.run(2500); tap('volUp'); check('says so', p.$('toast').textContent.includes('60'));
+    tap('volUp'); check('not yet', !p.$('toast').textContent); p.state.volume = p.state.volTarget = 60; await p.run(1500); tap('volDn'); check('not for minus', !p.$('toast').textContent); tap('volUp'); check('not right after minus', !p.$('toast').textContent); await p.run(2500); tap('volUp'); check('says so', p.$('toast').textContent.includes('\u221236 dB'));
   },
   async 'WiFi setup tells what to do next, and nothing that is no longer true'() {
     const p = new Page(); Object.assign(p.wifi, { ssid: '', connected: false, ap: true, apDefault: true }); p.$('wifiC').open = true; await p.run(2500); check('no warning yet', p.$('wWarn').hidden);
@@ -361,6 +374,19 @@ const tests = {
     check('input 2, once', JSON.stringify(p.sent('input')[1]) === '{"c":"input","v":"2","b":"1"}' && p.sent('input').length === 2);
     await p.run(4000); check('not for ever', !p.$('bal').disabled);
   },
+  async 'a new page after an update by another device'() {
+    const p = new Page(); p.state.built = 'A'; await p.run(5000); check('not without one', !p.reloads); p.state.built = 'B'; await p.run(2500); check('reloads', p.reloads >= 1);
+  },
+  async 'tells how to find out the volume'() {
+    const p = new Page(); Object.assign(p.state, { volume: -1, volTarget: -1 }); await p.run(2000); check('shown', !p.$('volHint').hidden);
+    Object.assign(p.state, { volume: 30, volTarget: 30 }); await p.run(1100); check('hidden', p.$('volHint').hidden);
+  },
+  async 'direct is about the current input'() {
+    const p = new Page(), d = p.$('direct'); p.state.direct = 1; await p.run(2000); check('known', p.$('dirH').textContent.startsWith('Bypasses'));
+    d.fire('click'); p.$('inputs').children[2].fire('click'); await p.run(300); check('waits', d.disabled);
+    Object.assign(p.state, { input: 3, direct: -1 }); await p.run(1200); check('unknown', !d.disabled && p.$('dirH').textContent.startsWith('Not known'));
+    d.fire('click'); await p.run(100); check('from the new input', p.sent('direct').map(c => c.v).join() === '0,1');
+  },
   async 'no message about a connection that is gone'() {
     const p = new Page(); Object.assign(p.wifi, { trial: 'ok', trialSsid: 'Home', connected: false, ip: '', ap: true }); p.$('wifiC').open = true; await p.run(2500);
     check('nothing', p.$('wMsg').textContent === '');
@@ -387,8 +413,50 @@ const tests = {
     const p = new Page(); await p.run(2000); p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 140); p.$('volS').fire('pointerup');
     p.$('mute').fire('pointerup', { pointerType: 'touch', clientX: 40, clientY: 30 }); await p.run(300);
     p.clock = -3600000; Object.assign(p.state, { volume: 20, volTarget: 20, mute: 1 }); await p.run(4000);
-    check('volume is shown', p.$('vol').textContent === '20'); p.$('mute').fire('click'); await p.run(300);
+    check('volume is shown', p.$('vol').textContent === '\u221276'); p.$('mute').fire('click'); await p.run(300);
     check('mute still works', p.sent('mute').map(c => c.v).join() === '1,0');
+  },
+  async 'the volume is shown in dB, like on the amp'() {
+    for (const [level, shown] of [[0, '\u221296'], [16, '\u221280'], [60, '\u221236'], [95, '\u22121'], [96, '0'], [-1, '\u2013']]) {
+      const p = new Page(); Object.assign(p.state, { volume: level, volTarget: level, volLimit: 96 }); let said; p.$('volS').setAttribute = (k, v) => { if (k === 'aria-valuetext') said = v; };
+      await p.run(1500); check(level + ' is ' + shown, p.$('vol').textContent === shown && said === (level < 0 ? 'unknown' : shown + ' dB'));
+    }
+    const p = new Page(); Object.assign(p.state, { volume: 60, volTarget: 60 }); await p.run(1500); p.$('volUp').fire('click', { detail: 0 }); check('the limit too', p.$('toast').textContent.includes('(\u221236 dB)'));
+    await p.run(2000); p.$('volS').fire('pointerdown', { clientX: 150 }); p.drag('volS', 140); check('while dragging', p.$('vol').textContent === '\u221238'); await p.run(500);
+    check('but the amp gets its own number', p.sent('volume').some(c => c.v === '58' && c.was === '60'));
+  },
+  async 'firmware update'() {
+    const BUILT = 'Dec 28 2026 17:00:00', PROGRAM = '\xE9' + 'x'.repeat(31) + '2T\xCD\xAB...Azur 851A ESP32 remote...' + BUILT;
+    const file = text => new Blob([Buffer.from(text, 'latin1')]);
+    // Returns the page after pressing Update. later: what happens after the file was sent.
+    const update = async (text, upload, { answer, later, ms = 3000 } = {}) => {
+      const p = new Page(answer); Object.assign(p.state, { uptime: 500, update: 1, built: 'Jan 1 2026 10:00:00' }); await p.run(1500); p.uploads = 0;
+      p.upload = async (...a) => { p.uploads++; p.last = a; p.busy = p.$('fwGo').disabled; const r = await upload.apply(p, a); later?.(p); return r; };
+      p.$('fwFile').files = text === null ? [] : [file(text)]; p.$('fwKey').value = 'p+ss \u00e9';
+      p.$('fwF').fire('submit'); await p.run(ms); return p;
+    };
+    const says = (p, t) => p.$('fwMsg').textContent.includes(t), restarted = p => Object.assign(p.state, { uptime: 3, built: BUILT });
+    let p = await update(PROGRAM, () => [200, 'OK'], { later: restarted, ms: 4000 });
+    check('sent once', p.uploads === 1 && p.last[2] === 'POST /api/update'); check('password', p.last[1]['X-Update-Key'] === 'p%2Bss%20%C3%A9' && p.last[1]['X-Azur851A'] === '1');
+    check('the whole file', (await p.last[0].text()) === await file(PROGRAM).text()); check('button waits', p.busy === true);
+    check('done', says(p, 'Update done') && says(p, BUILT) && p.$('fwKey').value === '' && p.$('fwBar').hidden); check('not yet', !p.reloads); await p.run(5000); check('reloads once', p.reloads === 1);
+    // Files that must not be sent
+    for (const [text, reason] of [[null, 'Choose a file'], ['hello', 'not firmware'], [PROGRAM.replace('Azur', 'Other'), 'not firmware'], [PROGRAM.replace('2T', 'P\0'), 'USB'], ['', 'not firmware']]) {
+      p = await update(text, () => [200, 'OK']); check('refused: ' + reason, p.uploads === 0 && says(p, reason) && !p.$('fwGo').disabled);
+    }
+    // Refused by the ESP32: before and after sending
+    p = await update(PROGRAM, () => [200, 'OK'], { answer: url => url === '/api/update/check' ? [401, 'Wrong password.'] : null }); check('wrong password', p.uploads === 0 && says(p, 'Wrong password') && !p.$('fwGo').disabled);
+    p = await update(PROGRAM, () => [400, 'The new firmware was refused']); check('refused', says(p, 'was refused') && !p.$('fwGo').disabled && p.$('fwBar').hidden);
+    // The connection was lost: before the end, or only the answer
+    p = await update(PROGRAM, () => null, { later: q => { q.state.uptime = 520; } }); check('lost', says(p, 'did not finish') && !p.$('fwGo').disabled);
+    p = await update(PROGRAM, () => null, { later: restarted }); check('only the answer was lost', says(p, 'Update done'));
+    p = await update(PROGRAM, () => [200, 'OK'], { later: q => { q.state.uptime = 3; } }); check('the old firmware came back', says(p, 'did not finish'));
+    let gone = false; p = await update(PROGRAM, () => [200, 'OK'], { answer: () => gone ? Promise.reject(new Error()) : null, later: () => { gone = true; }, ms: 90000 }); check('stays away', says(p, 'answer') && !p.$('fwGo').disabled);
+    // Meanwhile the ESP32 is left alone, and a tap isn't sent late
+    let finish; p = await update(PROGRAM, () => new Promise(r => { finish = r; })); p.urls = []; p.$('mute').fire('click'); check('says so', p.$('toast').textContent.includes('update')); p.$('fwF').fire('submit'); await p.run(10000);
+    check('left alone', p.urls.length === 0 && p.uploads === 1); finish([400, 'no']); await p.run(3000); check('and then goes on', p.urls.includes('/api/state?since=0') && !p.sent('mute').length);
+    // Switched off
+    p = new Page(); p.state.update = 0; await p.run(1500); check('off', p.$('fwF').hidden === true && p.$('fwOff').hidden === false);
   },
   async 'network names with line breaks survive the text field'() {
     const p = new Page(url => url === '/api/wifi/scan' ? [200, JSON.stringify({ networks: [{ s: 'My\nWiFi', r: -50, e: 1 }] })] : null); await p.run(2000);

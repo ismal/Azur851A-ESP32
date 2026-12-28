@@ -14,6 +14,7 @@
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <nvs_flash.h>
 
 #include "config.h"
@@ -43,8 +44,15 @@ uint32_t logSeq = 0;  // entry with sequence number n lives at logBuf[(n - 1) % 
 // is used in such a declaration must come before that.
 struct Guesses {
   IPAddress from;
+  bool update = false;  // the password for firmware updates, not the one of the access point
   uint8_t wrong = 0;  // 0 = not in use
   uint32_t lastMs = 0;
+};
+
+// What to answer to a request. 200 = it is allowed, or it worked.
+struct Reply {
+  int code;
+  String text;
 };
 
 // ---- Onboard RGB status LED ----
@@ -180,6 +188,8 @@ String stateJson(uint32_t since) {
   jsonField(o, "volLimit", VOLUME_LIMIT);
   jsonField(o, "storeError", storageFailed || wifi.unsaved() ? 1 : 0);
   jsonField(o, "rssi", WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  jsonField(o, "update", strlen(OTA_PASSWORD) > 0 ? 1 : 0);
+  jsonField(o, "built", String(__DATE__ " " __TIME__));
   jsonField(o, "uptime", (long)(now / 1000));
   jsonField(o, "seq", (long)logSeq);
 
@@ -208,7 +218,7 @@ String stateJson(uint32_t since) {
 // Keeps other web sites from controlling the amp through a visitor's browser:
 // their requests carry a foreign Origin, or reach us under a host name that isn't
 // ours. Scripts such as curl and Home Assistant send no Origin and are not affected.
-bool trustedRequest() {
+bool fromTrustedPage() {
   static const char* const SUFFIXES[] = { "", ".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box" };
   const String fullHost = server.hostHeader();
   String host = fullHost;
@@ -220,6 +230,11 @@ bool trustedRequest() {
   bool ok = host.length() == 0 || ip.fromString(host);
   for (const char* suffix : SUFFIXES) ok = ok || host == String(HOSTNAME) + suffix;
   if (server.hasHeader("Origin") && server.header("Origin") != "http://" + fullHost) ok = false;
+  return ok;
+}
+
+bool trustedRequest() {
+  const bool ok = fromTrustedPage();
   if (ok) wifi.pageUsed();
   else server.send(403, "text/plain", "Open this page as http://" HOSTNAME ".local or by its IP address.");
   return ok;
@@ -228,6 +243,7 @@ bool trustedRequest() {
 void handleRoot() {
   if (!trustedRequest()) return;
   server.sendHeader("X-Frame-Options", "DENY");  // no clicks through an invisible frame on another web site
+  server.sendHeader("Cache-Control", "no-store");  // or the browser may keep showing the page of an older version
   server.send_P(200, "text/html", INDEX_HTML);
 }
 
@@ -262,6 +278,31 @@ void rememberBalancedInput(int input, bool balanced) {
   if (input > 2 || balancedInput[input - 1] == balanced) return;
   balancedInput[input - 1] = balanced;
   if (prefs.putBool(input == 1 ? "bal1" : "bal2", balanced) == 0) storageFailed = true;
+}
+
+// The same for Direct, which the amp keeps for each input but doesn't tell when asked
+int8_t savedDirect[7];
+
+String directKey(int input) { return "direct" + String(input); }
+
+void loadDirect() {
+  for (int i = 0; i < 7; i++) {
+    const String key = directKey(i + 1);
+    savedDirect[i] = prefs.isKey(key.c_str()) ? (int8_t)prefs.getBool(key.c_str(), false) : (int8_t)Azur851A::UNKNOWN;
+    amp.state().inputDirect[i] = savedDirect[i];
+  }
+}
+
+void saveDirect() {
+  static uint32_t lastMs = 0;
+  if (millis() - lastMs < 2000) return;  // not at every change, to spare the flash
+  lastMs = millis();
+  for (int i = 0; i < 7; i++) {
+    const int8_t now = amp.state().inputDirect[i];
+    if (now == Azur851A::UNKNOWN || now == savedDirect[i]) continue;
+    savedDirect[i] = now;
+    if (prefs.putBool(directKey(i + 1).c_str(), now == 1) == 0) storageFailed = true;
+  }
 }
 
 // True if the text is a whole number from lo to hi, without anything around it.
@@ -373,16 +414,34 @@ bool fromOurPage() {
 
 // Wrong passwords are counted per device, so that one that is guessing (or has an old
 // password) doesn't keep the others out. Remembers the last few devices.
-Guesses& guessesFrom(const IPAddress& address) {
+Guesses& guessesFrom(const IPAddress& address, bool update) {
   static Guesses list[8];
   Guesses* free = &list[0];
   for (Guesses& g : list) {
-    if (g.wrong && g.from == address) return g;
+    if (g.wrong && g.from == address && g.update == update) return g;
     if (free->wrong && (!g.wrong || millis() - g.lastMs > millis() - free->lastMs)) free = &g;
   }
   free->from = address;
+  free->update = update;
   free->wrong = 0;
   return *free;
+}
+
+// Judges a password that was sent, and counts the wrong ones.
+Reply checkPassword(const String& key, bool right, bool update) {
+  Guesses& guesses = guessesFrom(server.client().remoteIP(), update);
+  if (guesses.wrong >= MAX_WRONG_PASSWORDS) {
+    if (millis() - guesses.lastMs < PASSWORD_LOCK_MS) return { 429, "Too many wrong passwords. Wait a minute and try again." };
+    guesses.wrong = 0;
+  }
+  if (right) {
+    guesses.wrong = 0;
+    return { 200, "OK" };
+  }
+  if (key.length() == 0) return { 401, update ? "This needs the update password." : "This needs the " AP_SSID " password." };
+  guesses.wrong++;
+  guesses.lastMs = millis();
+  return { 401, "Wrong password." };
 }
 
 // The WiFi settings and the factory reset also need the password of the access point,
@@ -390,25 +449,10 @@ Guesses& guessesFrom(const IPAddress& address) {
 bool unlocked() {
   if (!fromOurPage()) return false;
   if (!server.client().connected()) return false;  // the page gave up on it, see handleCommand()
-  Guesses& guesses = guessesFrom(server.client().remoteIP());
-  if (guesses.wrong >= MAX_WRONG_PASSWORDS) {
-    if (millis() - guesses.lastMs < PASSWORD_LOCK_MS) {
-      server.send(429, "text/plain", "Too many wrong passwords. Wait a minute and try again.");
-      return false;
-    }
-    guesses.wrong = 0;
-  }
   const String key = server.arg("key");
-  if (wifi.isApPassword(key)) {
-    guesses.wrong = 0;
-    return true;
-  }
-  if (key.length() > 0) {
-    guesses.wrong++;
-    guesses.lastMs = millis();
-  }
-  server.send(401, "text/plain", key.length() ? "Wrong password." : "This needs the " AP_SSID " password.");
-  return false;
+  const Reply reply = checkPassword(key, wifi.isApPassword(key), false);
+  if (reply.code != 200) server.send(reply.code, "text/plain", reply.text);
+  return reply.code == 200;
 }
 
 void sendResult(const char* error) {
@@ -464,6 +508,72 @@ void handleFactoryReset() {
   restart();
 }
 
+// ---- Firmware update from the web page ----
+
+// Replacing the firmware needs OTA_PASSWORD, like an upload from the Arduino IDE. It comes in a
+// header, because the file is the whole body of the request.
+Reply mayUpdate() {
+  if (!fromTrustedPage() || !server.hasHeader("X-Azur851A")) return { 403, "Use the web page of the ESP32 for this." };
+  if (strlen(OTA_PASSWORD) == 0) return { 403, "Updates are off: there is no OTA_PASSWORD in secrets.h." };
+  const String key = WebServer::urlDecode(server.header("X-Update-Key"));
+  return checkPassword(key, key == OTA_PASSWORD, true);
+}
+
+// So that the page can say that the password is wrong before it sends the whole file.
+void handleUpdateCheck() {
+  const Reply reply = mayUpdate();
+  server.send(reply.code, "text/plain", reply.text);
+}
+
+// Tells a program from the file for USB, which starts with the bootloader. That one looks valid
+// to the updater, but the ESP32 would not start any more.
+bool isProgram(const uint8_t* data, size_t size) {
+  static const uint8_t APP_MARK[] = { 0x32, 0x54, 0xCD, 0xAB };
+  return size >= 36 && data[0] == 0xE9 && memcmp(data + 32, APP_MARK, sizeof(APP_MARK)) == 0;
+}
+
+const char* const NO_UPDATE = "Send the firmware file as the body of the request.";
+Reply updateReply = { 400, NO_UPDATE };  // sent when the whole file has been received
+
+void updateFailed(int code, const String& text) {
+  updateReply = { code, text };
+  Update.abort();
+}
+
+// Called for every part of the file. The new firmware goes next to the running one, which stays in
+// use until the new one is complete and checked.
+void handleUpdateData() {
+  if (server.header("Content-Type").startsWith("multipart/")) return;  // a form: there is no raw() then
+  const HTTPRaw& raw = server.raw();
+  if (raw.status == RAW_START) {
+    updateReply = mayUpdate();
+    if (updateReply.code != 200) return;
+    volume.holdEnd(0);  // whoever is holding a volume button can't be heard now
+    Serial.println("Firmware update");
+    if (server.clientContentLength() <= 0) updateReply = { 400, NO_UPDATE };
+    else if (!Update.begin(server.clientContentLength())) updateFailed(400, String("The update can't start: ") + Update.errorString());
+  } else if (raw.status == RAW_WRITE) {
+    // loop() doesn't run during an upload, so keep an eye on the volume from here.
+    amp.loop();
+    volume.loop();
+    if (updateReply.code != 200) return;
+    if (raw.totalSize == raw.currentSize && !isProgram(raw.buf, raw.currentSize)) updateFailed(400, "This is not a firmware file for updates.");
+    else if (Update.write(const_cast<uint8_t*>(raw.buf), raw.currentSize) != raw.currentSize)
+      updateFailed(500, String("The update failed: ") + Update.errorString());
+  } else if (raw.status == RAW_END) {
+    if (updateReply.code == 200 && !Update.end()) updateFailed(400, String("The new firmware was refused: ") + Update.errorString());
+  } else {
+    updateFailed(400, NO_UPDATE);  // the connection was lost, nobody gets this answer
+  }
+}
+
+void handleUpdate() {
+  const Reply reply = updateReply;
+  updateReply = { 400, NO_UPDATE };
+  server.send(reply.code, "text/plain", reply.text);
+  if (reply.code == 200) restart();
+}
+
 // The BOOT button also erases the storage itself, in case that is what is broken.
 void resetFromButton() {
   eraseSettings();
@@ -505,6 +615,7 @@ void setup() {
   amp.stopNow();  // in case a reset interrupted a volume change
   loadInputNames();
   loadBalancedInputs();
+  loadDirect();
   amp.onInput(rememberBalancedInput);
 
   pinMode(RESET_BUTTON_PIN, INPUT_PULLUP);
@@ -531,8 +642,10 @@ void setup() {
   server.on("/api/wifi/connect", HTTP_POST, handleWifiConnect);
   server.on("/api/wifi/ap", HTTP_POST, handleApPassword);
   server.on("/api/factory-reset", HTTP_POST, handleFactoryReset);
-  static const char* headers[] = { "X-Azur851A", "Origin" };
-  server.collectHeaders(headers, 2);
+  server.on("/api/update/check", HTTP_POST, handleUpdateCheck);
+  server.on("/api/update", HTTP_POST, handleUpdate, handleUpdateData);
+  static const char* headers[] = { "X-Azur851A", "Origin", "X-Update-Key", "Content-Type" };
+  server.collectHeaders(headers, 4);
   server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
   server.begin();
 
@@ -565,6 +678,7 @@ void loop() {
   server.handleClient();
   if (strlen(OTA_PASSWORD) > 0) ArduinoOTA.handle();
   handleUsbSerial();
+  saveDirect();
 
   checkResetButton();
   updateLed();

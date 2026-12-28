@@ -84,6 +84,10 @@ def main():
         page = '#include "webpage.h"'
         assert page in sketch
         sketch = like_arduino(sketch.replace(page, 'const char INDEX_HTML[] = "the page";'))
+        # A password for updates, whatever secrets.h says. The test also tries it without one.
+        config = '#include "config.h"'
+        assert config in sketch
+        sketch = sketch.replace(config, config + "\n#undef OTA_PASSWORD\n#define OTA_PASSWORD testOtaPassword")
         (build / "sketch.inc").write_text(sketch, encoding="utf-8")
         with ThreadPoolExecutor() as pool:
             page_result = pool.submit(run_page_tests)

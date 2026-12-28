@@ -2,7 +2,7 @@
 //
 //   node tests/mock_server.js [port]        then open http://localhost:8851
 //
-// The settings password is "cambridge-audio" and the WiFi network "HomeNet" accepts
+// The settings password is "cambridge-audio", the one for firmware updates "update", and the WiFi network "HomeNet" accepts
 // any password except "wrongpass". Situations can be set up with /_ctl, for example:
 //   /_ctl?reset=unknown     the amp hasn't reported anything yet
 //   /_ctl?noReply=1         the amp stopped answering
@@ -14,8 +14,8 @@
 const http = require('http'), fs = require('fs'), path = require('path');
 
 const PORT = +process.argv[2] || 8851;
-const LIMIT = 60, DEFAULT_PASSWORD = 'cambridge-audio';
-const started = Date.now();
+const LIMIT = 60, DEFAULT_PASSWORD = 'cambridge-audio', UPDATE_PASSWORD = 'update';
+let started = Date.now(), built = 'Jan  1 2026 10:00:00';
 
 function page() {
   const text = fs.readFileSync(path.join(__dirname, '..', 'webpage.h'), 'utf8');
@@ -24,7 +24,7 @@ function page() {
 
 let amp, log, seq, requests, ramp, rampEnds, holdId, lastRx;
 const control = { offline: 0, stall: 0, delay: 0 };
-const balanced = {};
+const balanced = {}, directOf = {};  // per input
 const wifi = {
   connected: false, connecting: false, ssid: '', ip: '', host: 'azur851a', ap: true, apOld: false, apSsid: 'CA851A',
   apDefault: true, unsaved: false, trial: '', trialSsid: '', trialError: '',
@@ -63,7 +63,7 @@ function command(p) {
   requests.push(p.toString());
   if (['power', 'mute', 'tape', 'direct', 'lcd', 'speakers', 'bass', 'treble', 'balance'].includes(c)) {
     if (amp.noReply) return [200, 'OK'];
-    amp[c] = v; addLog(1, c + ' ' + v); addLog(0, c + ' ' + v);
+    amp[c] = v; if (c === 'direct') directOf[amp.input] = v; addLog(1, c + ' ' + v); addLog(0, c + ' ' + v);
   } else if (c === 'volume') {
     if (p.has('was') && (amp.noReply || amp.volume < 0 || amp.ramp || amp.volume !== +p.get('was')))
       return [409, 'The volume was just changed, try again.'];
@@ -74,9 +74,9 @@ function command(p) {
   else if (c === 'volstop') { if (!p.has('id') || holdId === p.get('id')) ramp = 0; }
   else if (c === 'input') {
     amp.input = v; amp.inputBalanced = v > 2 ? 0 : p.has('b') ? +p.get('b') : balanced[v] || 0;
-    balanced[v] = amp.inputBalanced; addLog(0, '#4,0' + v);
+    balanced[v] = amp.inputBalanced; amp.direct = directOf[v] ?? -1; addLog(0, '#4,0' + v);
   } else if (c === 'inputup' || c === 'inputdown') {
-    amp.input = (Math.max(amp.input, 1) - 1 + (c === 'inputup' ? 1 : 6)) % 7 + 1; amp.inputBalanced = 0; addLog(0, '#4,0' + amp.input);
+    amp.input = (Math.max(amp.input, 1) - 1 + (c === 'inputup' ? 1 : 6)) % 7 + 1; amp.inputBalanced = 0; amp.direct = directOf[amp.input] ?? -1; addLog(0, '#4,0' + amp.input);
   } else if (c === 'name') {
     const n = (p.get('n') || '').trim();
     if (!n || n.length > 8 || /[^\x20-\x7e]|[,#]/.test(n)) return [400, "Name must be 1-8 plain characters (no ',' or '#')."];
@@ -121,13 +121,32 @@ function settings(route, p) {
 function state(since) {
   return JSON.stringify({
     ...amp, volume: amp.noReply ? -1 : amp.volume, volTarget: amp.noReply || amp.ramp ? -1 : amp.volume,
-    error: 0, errorText: '', errorAge: -1, rxAge: lastRx ? Date.now() - lastRx : -1, volLimit: LIMIT, rssi: -55,
+    error: 0, errorText: '', errorAge: -1, rxAge: lastRx ? Date.now() - lastRx : -1, volLimit: LIMIT, rssi: -55, update: 1, built,
     uptime: Math.floor((Date.now() - started) / 1000), seq, log: log.filter(l => l.n > since),
+  });
+}
+
+// Receives a firmware file, not faster than a real ESP32 would.
+function update(q, send) {
+  let size = 0;
+  const parts = [];
+  q.on('data', d => { parts.push(d); size += d.length; q.pause(); setTimeout(() => q.resume(), d.length / 200); });
+  q.on('end', () => {
+    requests.push(q.url + ' ' + size);
+    if (!q.headers['x-azur851a']) return send([403, 'Use the web page of the ESP32 for this.']);
+    if (decodeURIComponent(q.headers['x-update-key'] || '') !== UPDATE_PASSWORD) return send([401, 'Wrong password.']);
+    send([200, 'OK']);
+    if (q.url !== '/api/update') return;
+    const date = Buffer.concat(parts).toString('latin1').match(/[A-Z][a-z]{2} [ \d]\d 20\d\d \d\d:\d\d:\d\d/);
+    if (date) built = date[0];
+    control.offline = 1; setTimeout(() => { control.offline = 0; started = Date.now(); }, 5000);  // restarts
   });
 }
 
 http.createServer((q, r) => {
   const url = new URL(q.url, 'http://x');
+  if (url.pathname.startsWith('/api/update') && !control.offline)
+    return update(q, ([code, text]) => { r.writeHead(code, { 'content-type': 'text/plain' }); r.end(text); });
   let body = '';
   q.on('data', d => body += d);
   q.on('end', () => {

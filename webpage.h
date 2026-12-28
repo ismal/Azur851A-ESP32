@@ -33,16 +33,18 @@ button.active{background:var(--acc);border-color:var(--acc);color:#06130a}
 .seg button:last-child{border-radius:0 10px 10px 0}
 /* Volume: always in reach at the bottom of the screen */
 #bar{position:fixed;left:0;right:0;bottom:0;z-index:1;background:var(--card);border-top:1px solid var(--line);padding:8px 12px calc(12px + env(safe-area-inset-bottom))}
-#bar>div{max-width:696px;margin:0 auto;display:grid;grid-template-columns:4.6rem 1fr;gap:4px 8px;align-items:center}
+#bar>div{max-width:696px;margin:0 auto;display:grid;grid-template-columns:5.8rem 1fr;gap:4px 12px;align-items:center}
 .vol{font-size:2.4rem;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.1;white-space:nowrap}
-.vol.up::after,.vol.down::after{font-size:1rem;margin-left:4px;vertical-align:middle}
-.vol.up::after{content:"\25B2"}
-.vol.down::after{content:"\25BC"}
+.vol span{display:inline-block}
+.unit{font-size:1rem;margin-left:4px;color:var(--dim)}
+.up+.unit::before,.down+.unit::before{display:block;color:var(--fg)}  /* above "dB" */
+.up+.unit::before{content:"\25B2"}
+.down+.unit::before{content:"\25BC"}
 #volB{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
 #toast{position:fixed;bottom:calc(140px + env(safe-area-inset-bottom));pointer-events:none;left:12px;right:12px;z-index:2;max-width:480px;margin:0 auto;padding:12px 14px;border-radius:10px;background:#3a1715;border:1px solid var(--warn);font-size:.95rem}
 @media(min-width:600px){
-  #bar>div{grid-template-columns:4.6rem 1fr 19rem;gap:16px}
-  #bar>div{grid-template-columns:4.6rem 1fr min(19rem,55%)}  /* room for the slider with very large text */
+  #bar>div{grid-template-columns:5.8rem 1fr 19rem;gap:16px}
+  #bar>div{grid-template-columns:5.8rem 1fr min(19rem,55%)}  /* room for the slider with very large text */
   #volB{grid-column:auto}
   main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}
   html{scroll-padding-bottom:calc(100px + env(safe-area-inset-bottom))}
@@ -70,7 +72,7 @@ input[type=range]{width:100%;height:44px;margin:0;accent-color:var(--acc);touch-
 #err{display:none;background:#3a1715;border-color:var(--warn)}
 .info{display:grid;grid-template-columns:fit-content(50%) minmax(0,1fr);gap:4px 14px;font-size:.9rem}
 .info span:nth-child(odd){color:var(--dim)}
-.info>*,#wMsg{word-break:break-word}  /* older iPhones don't know overflow-wrap:anywhere */
+.info>*,.msg{word-break:break-word}  /* older iPhones don't know overflow-wrap:anywhere */
 details{margin-top:4px}
 summary{cursor:pointer;color:var(--dim);min-height:44px;display:flex;align-items:center;-webkit-tap-highlight-color:transparent}
 summary::-webkit-details-marker{display:none}
@@ -86,21 +88,24 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 .tx{color:var(--acc)}.rx{color:var(--on)}
 .hint{color:var(--dim);font-size:.85rem}
 .danger{background:#3a1715;border-color:var(--warn)}
-#wifiC form{display:grid;gap:8px;margin-top:10px}
-#wifiC form label{display:grid;gap:4px;font-size:.9rem}
-#wifiC form label.check{display:flex;align-items:center;gap:10px;min-height:44px}
+.set form{display:grid;gap:8px;margin-top:10px}
+.set form label{display:grid;gap:4px;font-size:.9rem}
+.set form label.check{display:flex;align-items:center;gap:10px;min-height:44px}
 .check input{width:22px;height:22px;margin:0;accent-color:var(--acc)}
-#wifiC p{margin:10px 0}
+.set p{margin:10px 0}
 #wList{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:10px}
 #wList button{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left}
 #wList span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#wMsg{margin-top:10px}
-#wMsg:empty{margin:0}  /* not hidden, or a screen reader may miss the text that appears */
+.msg{margin-top:10px}
+.msg:empty{margin:0}  /* not hidden, or a screen reader may miss the text that appears */
 [hidden]{display:none!important}
 .warn{color:var(--warn);font-size:.9rem}
 #uF{margin-top:10px}
-#wMsg.bad{color:var(--warn)}
-#wMsg.good{color:var(--on)}
+input[type=file]{font-size:1rem;color:var(--fg);width:100%;min-height:48px;padding:6px 0}
+input[type=file]::file-selector-button{background:#262a31;color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin-right:10px;font:inherit}
+progress{width:100%;height:12px;margin-top:10px;accent-color:var(--acc)}
+.msg.bad{color:var(--warn)}
+.msg.good{color:var(--on)}
 </style>
 </head><body>
 <div id="toast" role="alert"></div>
@@ -120,11 +125,10 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
   </div>
 </div>
 
-<div class="card ctl"><h2>Tone &amp; Balance</h2>
-  <div class="slider"><span>Bass</span><input type="range" id="bassS" aria-label="Bass" min="0" max="30" value="15"><span class="val" id="bassV">&ndash;</span><button data-reset="bass" aria-label="Reset bass">0</button></div>
-  <div class="slider"><span>Treble</span><input type="range" id="trebS" aria-label="Treble" min="0" max="30" value="15"><span class="val" id="trebV">&ndash;</span><button data-reset="treble" aria-label="Reset treble">0</button></div>
-  <div class="slider"><span>Balance</span><input type="range" id="balS" aria-label="Balance" min="0" max="16" value="8"><span class="val" id="balV">&ndash;</span><button data-reset="balance" aria-label="Centre balance">C</button></div>
-  <div class="row" style="margin-top:8px"><button id="direct">Direct</button><span class="hint">Bypasses the tone controls</span></div>
+<div class="card ctl"><h2>Balance &amp; Direct</h2>
+  <div class="slider"><span>Balance</span><input type="range" id="balS" aria-label="Balance" min="0" max="16" value="8"><span class="val" id="balV">&ndash;</span><button id="balC" aria-label="Centre balance">C</button></div>
+  <div class="row" style="margin-top:8px"><button id="direct">Direct</button><span class="hint" id="dirH">Bypasses the bass and treble knobs</span></div>
+  <div class="hint" style="margin-top:8px">Bass and treble can only be set with the knobs on the amp, and only work while Direct is off.</div>
 </div>
 
 <details class="card"><summary>Speakers &amp; display</summary>
@@ -136,9 +140,9 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 
 <details class="card"><summary>Input names</summary><span class="hint">At most 8 plain letters, digits or signs, without , and #</span><div class="names" id="names"></div></details>
 
-<details class="card" id="wifiC"><summary>WiFi</summary>
+<details class="card set" id="wifiC"><summary>WiFi</summary>
   <div class="info" id="wInfo"></div>
-  <div id="wMsg" role="status"></div>
+  <div id="wMsg" class="msg" role="status"></div>
   <p class="warn" id="wLost" hidden>This network could not be saved, so the ESP32 will forget it at the next restart. Try connecting to it again.</p>
   <form id="uF">
     <label><span>Password of <span class="apn"></span></span><input type="password" id="uKey" maxlength="63" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="current-password" required></label>
@@ -184,11 +188,25 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
     <button>Send</button><button type="button" id="ping">Ping amp</button>
   </form>
 </details>
+
+<details class="card set" id="fwC"><summary>Firmware update</summary>
+  <p class="hint">This ESP32 runs the firmware of <span id="fwNow">&ndash;</span>.</p>
+  <p id="fwOff" hidden>Updates from this page are switched off. Set <code>OTA_PASSWORD</code> in <code>secrets.h</code> and upload once with the USB cable.</p>
+  <form id="fwF">
+    <label>Firmware file (.bin)<input type="file" id="fwFile" accept=".bin" required></label>
+    <label>Update password<input type="password" id="fwKey" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" required></label>
+    <span class="hint">The <code>OTA_PASSWORD</code> from <code>secrets.h</code>.</span>
+    <label class="check"><input type="checkbox" data-show="fwKey">Show password</label>
+    <button id="fwGo">Update</button>
+  </form>
+  <progress id="fwBar" max="100" value="0" aria-label="Sent" hidden></progress>
+  <div id="fwMsg" class="msg" role="status"></div>
+</details>
 </main>
 
 <div id="bar"><div class="ctl">
-  <div class="vol" id="vol">&ndash;</div>
-  <span class="hint" id="volHint" hidden>Tap &minus; or + to find out the volume</span>
+  <div class="vol"><span id="vol">&ndash;</span><span class="unit">dB</span></div>
+  <span class="hint" id="volHint" hidden>Turn the volume knob on the amp a little to see the volume here</span>
   <input type="range" id="volS" min="0" max="96" value="0" disabled aria-label="Volume">
   <div id="volB">
     <button class="big" id="volDn" aria-label="Volume down" title="Tap for one step, hold to keep going">&minus;</button>
@@ -200,7 +218,7 @@ input[type=text],input[type=password]{background:#0f1114;color:var(--fg);border:
 <script>
 const $=id=>document.getElementById(id);
 const NAMES=['Input 1','Input 2','Input 3','Input 4','Input 5','Input 6','Input 7','Tape Mon'];
-let S={},since=0,polling=false;
+let S={},since=0,polling=false,updating=false;
 const editing={};
 
 // Request that gives up, so a vanished ESP32 is noticed instead of waited for. The
@@ -223,7 +241,7 @@ function clock(){const t=Date.now();if(t<lastT)skipped+=lastT-t;lastT=t;return t
 // doesn't answer, the ones waiting are dropped instead of arriving late, except a
 // stop. Resolves to true once the ESP32 has accepted the command, false if it
 // didn't, null if a newer value took its place.
-const LATEST=['volume','bass','treble','balance'];  // only the newest value matters
+const LATEST=['volume','balance'];  // only the newest value matters
 const form=o=>new URLSearchParams(Object.entries(o).filter(([,v])=>v!==undefined));
 const queue=[];let sending=false;
 const VOLUME=['volume','volstep','volup','voldown'];
@@ -231,6 +249,7 @@ const VOLUME=['volume','volstep','volup','voldown'];
 // A stop goes first, and mute goes before any volume changes. Unmuting keeps its place:
 // the volume may have been turned down for it.
 function post(c,p={}){
+  if(updating){toast('Wait until the firmware update is done.');return Promise.resolve(false);}
   return new Promise(done=>{
     if(c==='volhold'&&sending)return done(false);
     const last=queue[queue.length-1];
@@ -285,8 +304,10 @@ async function pump(){
   sending=false;setTimeout(poll,150);
 }
 
-const fmtVol=v=>v<0?'\u2013':String(v);
-const fmtTone=v=>v<0?'\u2013':(v>15?'+':'')+(v-15);
+// The amp counts from 0 to 96, but normally shows that as -96 to 0 dB.
+const fmtVol=v=>v<0?'\u2013':v<96?'\u2212'+(96-v):'0';
+const sayVol=v=>$('volS').setAttribute('aria-valuetext',v<0?'unknown':fmtVol(v)+' dB');
+
 const fmtBal=v=>v<0?'\u2013':v===8?'C':v<8?'L'+(8-v):'R'+(v-8);
 const busy=id=>clock()-(editing[id]||0)<1500;
 function ago(ms){if(ms<0)return'never';const s=Math.round(ms/1000);return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':Math.round(s/3600)+'h ago';}
@@ -304,7 +325,7 @@ for(let i=1;i<=7;i++){
 // come several at a time, so give those some time.
 let picking=null;
 async function pickInput(c,p,arrived){
-  const mine=picking={arrived,at:Infinity,ms:arrived?2000:1200};$('bal').disabled=true;
+  const mine=picking={arrived,at:Infinity,ms:arrived?2000:1200};$('bal').disabled=$('direct').disabled=true;  // both belong to the input
   mine.at=await post(c,p)?clock():0;
 }
 const inputSettled=j=>picking.at<Infinity&&(picking.arrived&&picking.arrived(j)||clock()-picking.at>picking.ms);
@@ -341,13 +362,10 @@ TOGGLES.forEach(k=>$(k).onclick=()=>toggle(k));
 })();
 document.querySelectorAll('#spk button').forEach(b=>b.onclick=()=>post('speakers',{v:b.dataset.v}));
 document.querySelectorAll('#lcd button').forEach(b=>b.onclick=()=>post('lcd',{v:b.dataset.v}));
-document.querySelectorAll('[data-reset]').forEach(b=>b.onclick=()=>{
-  const c=b.dataset.reset;editing[{bass:'bassS',treble:'trebS',balance:'balS'}[c]]=0;
-  post(c,{v:c==='balance'?8:15});
-});
+$('balC').onclick=()=>{editing.balS=0;post('balance',{v:8});};
 
 // All sliders move by the distance dragged, from the current value. Touching the track does
-// nothing, so a stray tap or scrolling the page can't make the volume or the tone jump.
+// nothing, so a stray tap or scrolling the page can't make the volume or the balance jump.
 //   shown()        the value that the ESP32 reported, or less than 0
 //   change(v,was)  sends a new value
 //   keysJump       Home and End go all the way
@@ -393,19 +411,14 @@ function dragSlider(id,shown,change,keysJump=false){
   });
   return ()=>{const active=!!g;g=null;ended=clock();editing[id]=0;return active;};
 }
-function toneSlider(id,valId,cmd,fmt){
-  dragSlider(id,()=>S[cmd],v=>{
-    $(valId).textContent=fmt(v);$(id).setAttribute('aria-valuetext',fmt(v));post(cmd,{v});
-  },true);
-}
-toneSlider('bassS','bassV','bass',fmtTone);
-toneSlider('trebS','trebV','treble',fmtTone);
-toneSlider('balS','balV','balance',fmtBal);
+dragSlider('balS',()=>S.balance,v=>{
+  $('balV').textContent=fmtBal(v);$('balS').setAttribute('aria-valuetext',fmtBal(v));post('balance',{v});
+},true);
 
 // Each volume change says which level it started from ("was"), so the ESP32 can refuse it
 // if that is no longer true.
 const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
-  $('vol').textContent=fmtVol(v);
+  $('vol').textContent=fmtVol(v);sayVol(v);
   post('volume',{v,was}).then(ok=>{if(ok===false)dropDrag();});
 });
 
@@ -414,7 +427,7 @@ const dropDrag=dragSlider('volS',()=>S.volTarget,(v,was)=>{
 let quieterT=0;  // when someone last pressed −
 function volButton(button,dir){
   const b=$(button),start=dir>0?'volup':'voldown';let holdT=0,keep=0,finger=null,ended=0,id=0;
-  const atLimit=()=>{if(dir<0)quieterT=clock();else if(S.volTarget>=S.volLimit&&clock()-quieterT>1500)toast('This is the highest volume that is allowed here ('+S.volLimit+').');};
+  const atLimit=()=>{if(dir<0)quieterT=clock();else if(S.volTarget>=S.volLimit&&S.mute!==1&&clock()-quieterT>1500)toast('This is the highest volume that is allowed here ('+fmtVol(S.volLimit)+' dB).');};
   b.oncontextmenu=e=>e.preventDefault();
   // Keyboard and screen reader: one step per press.
   b.onclick=e=>{
@@ -482,8 +495,8 @@ const wReq=(path,body)=>req(path,{method:body?'POST':'GET',headers:{'X-Azur851A'
 let wUsed=false;
 function wPlace(e,used=true){e.after($('wMsg'));wUsed=used;}
 function wMsg(text,cls=''){
-  const m=$('wMsg');if(m.textContent===text&&m.className===cls)return;
-  m.textContent=text;m.className=cls;
+  const m=$('wMsg');if(m.textContent===text&&m.className==='msg '+cls)return;
+  m.textContent=text;m.className='msg '+cls;
   if(text&&wUsed)m.scrollIntoView({block:'nearest'});
 }
 function wLock(key){wKey=key;$('uF').hidden=!!key;$('wAll').hidden=!key;wPlace($('wInfo'),!key);}
@@ -523,7 +536,7 @@ function wRender(j){
   if(!j.ap)SOON.forEach(t=>{const m=$('wMsg');if(m.textContent.endsWith(j.apSsid+t))m.textContent=m.textContent.slice(0,-(j.apSsid+t).length);});
 }
 async function wPoll(){
-  if(document.hidden)return;
+  if(document.hidden||updating)return;
   try{const r=await wReq('/api/wifi');if(r.ok)wRender(JSON.parse(r.text));}catch(e){}
 }
 $('wScan').onclick=async()=>{
@@ -570,6 +583,60 @@ $('fReset').onclick=async()=>{
   if(await wPost('/api/factory-reset',{confirm:1})){wMsg('Reset done. Join the '+W.apSsid+' network with the default password and open http://192.168.4.1','good');}
 };
 document.querySelectorAll('[data-show]').forEach(c=>c.onchange=()=>{$(c.dataset.show).type=c.checked?'text':'password';});
+
+// Firmware update. The ESP32 does nothing else meanwhile, so the page doesn't ask it anything.
+function fwMsg(text,cls=''){const m=$('fwMsg');setText(m,text);m.className='msg '+cls;if(text)m.scrollIntoView({block:'nearest'});}
+// What is wrong with the file, or nothing. With the one for USB the ESP32 could not start any more.
+function fwProblem(data){
+  if(data[0]!=='\xE9'||!data.includes('Azur 851A ESP32 remote'))return'This is not firmware for this remote.';
+  return data.startsWith('2T\xCD\xAB',32)?'':'This is the complete file for the USB cable (address 0x0). Choose the file for updates instead.';
+}
+// Not fetch(), because that can't tell how much has been sent. Resolves to the reply, or to
+// nothing if there was none.
+function fwSend(file,headers){
+  return new Promise(done=>{
+    const x=new XMLHttpRequest();x.open('POST','/api/update');x.timeout=300000;
+    for(const [k,v] of Object.entries(headers))x.setRequestHeader(k,v);
+    x.upload.onprogress=e=>{$('fwBar').value=e.loaded*100/file.size;if(e.loaded>=file.size)fwMsg('Checking the new firmware\u2026');};
+    x.onload=()=>done({ok:x.status===200,text:x.responseText});x.onerror=x.ontimeout=x.onabort=()=>done();
+    x.send(file);
+  });
+}
+// Waits until the ESP32 answers again. Resolves to its state, or nothing if it takes too long.
+async function fwBack(restarted){
+  for(let i=0;i<30;i++){
+    await new Promise(r=>setTimeout(r,2000));
+    try{const r=await req('/api/state');if(r.ok){const j=JSON.parse(r.text);if(!restarted||j.uptime<60)return j;}}catch(e){}
+  }
+}
+$('fwF').onsubmit=async e=>{
+  e.preventDefault();if(updating)return;
+  unfocus();fwMsg('');
+  const file=$('fwFile').files[0];if(!file)return fwMsg('Choose a file first.','bad');
+  const headers={'X-Azur851A':'1','X-Update-Key':encodeURIComponent($('fwKey').value)};
+  updating=$('fwGo').disabled=true;let done=false;
+  try{
+    let data;
+    try{data=new TextDecoder('latin1').decode(await new Response(file.slice(0,4e6)).arrayBuffer());}
+    catch(x){return fwMsg('This file can\u2019t be read. Choose it again.','bad');}
+    const wrong=fwProblem(data);if(wrong)return fwMsg(wrong,'bad');
+    const check=await req('/api/update/check',{method:'POST',headers},5000);if(!check.ok)return fwMsg(check.text,'bad');
+    const up=JSON.parse((await req('/api/state')).text).uptime;
+    $('fwBar').value=0;$('fwBar').hidden=false;fwMsg('Sending the firmware. Keep this page open and the ESP32 on.');
+    const r=await fwSend(file,{...headers,'Content-Type':'application/octet-stream'});
+    $('fwBar').hidden=true;
+    if(r&&!r.ok)return fwMsg(r.text,'bad');
+    fwMsg(r?'Installed. The ESP32 restarts\u2026':'The connection was lost. Looking for the ESP32\u2026');
+    const j=await fwBack(!!r);
+    if(!j)return fwMsg('The ESP32 doesn\u2019t answer. Check that this device is on the same WiFi network and reload the page. If that doesn\u2019t help, use the USB cable.','bad');
+    if(!r&&j.uptime>=up||j.built&&!data.includes(j.built))return fwMsg('The update did not finish. The old firmware is still running, so just try again.','bad');
+    done=true;S.built=j.built;fwMsg('Update done. The ESP32 now runs the firmware of '+(j.built||'an older version')+'.','good');$('fwKey').value='';
+    setTimeout(()=>location.reload(),4000);  // the new firmware may have a new page
+  }catch(e){fwMsg('No answer from the ESP32, try again.','bad');}
+  finally{updating=false;$('fwGo').disabled=done;$('fwBar').hidden=true;}
+};
+addEventListener('beforeunload',e=>{if(updating){e.preventDefault();e.returnValue='';}});
+
 setInterval(()=>{if(W.ssid===undefined||W.trial==='running'||$('wifiC').open)wPoll();},2000);
 wPoll();
 
@@ -608,6 +675,8 @@ function render(j){
   if(j.seq<since){since=0;$('log').textContent='';}
   // What was asked for while the amp didn't answer says nothing about how it came back.
   if(S.noReply&&!j.noReply)TOGGLES.forEach(k=>delete asked[k]);
+  if(S.input!==j.input)delete asked.direct;
+  if(S.built&&j.built&&S.built!==j.built)setTimeout(()=>location.reload(),1000);  // updated from elsewhere
   S=j;
   document.body.classList.toggle('standby',j.power===0);
   const link=$('link'),ok=j.rxAge>=0&&!j.noReply;
@@ -626,7 +695,7 @@ function render(j){
   const ask=ok&&level<0&&!j.ramp&&j.power!==0;  // nothing known yet, and the amp is there to be asked
   $('volHint').hidden=!ask;$('volS').hidden=ask;
   if(!busy('volS')||!certain){
-    setText($('vol'),fmtVol(level));
+    setText($('vol'),fmtVol(level));sayVol(level);
     $('vol').classList.toggle('up',j.ramp>0);$('vol').classList.toggle('down',j.ramp<0);
     $('volS').value=Math.max(level,0);
   }
@@ -641,14 +710,15 @@ function render(j){
   press(bal,hasBal&&j.inputBalanced===1);
   press($('tape'),j.tape===1);$('tape').textContent=j.names[7]||NAMES[7];
 
-  setSlider('bassS','bassV',j.bass,fmtTone);
-  setSlider('trebS','trebV',j.treble,fmtTone);
   setSlider('balS','balV',j.balance,fmtBal);
-  press($('direct'),j.direct===1);
+  press($('direct'),j.direct===1);$('direct').disabled=!!picking;
+  setText($('dirH'),j.direct<0&&j.input>0?'Not known yet for this input':'Bypasses the bass and treble knobs');
   seg('spk',j.speakers);
   seg('lcd',j.lcd);
 
   for(let i=1;i<=8;i++){const t=$('nm'+i);if(!t.edited&&document.activeElement!==t)t.value=j.names[i-1]||'';}
+
+  setText($('fwNow'),j.built||'\u2013');$('fwOff').hidden=j.update!==0;$('fwF').hidden=j.update===0;
 
   const e=$('err');
   if(j.error>0&&j.errorAge>=0&&j.errorAge<120000){e.style.display='block';setText(e,'Amplifier reported: '+j.errorText+(j.errorAge<60000?'':' (a minute ago)'));}
@@ -680,7 +750,7 @@ function render(j){
 
 let misses=0;
 async function poll(){
-  if(polling||document.hidden)return;
+  if(polling||document.hidden||updating)return;
   polling=true;
   try{
     const r=await req('/api/state?since='+since);

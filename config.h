@@ -46,5 +46,6 @@
 // ---- Safety ----
 // Highest volume (0..96) this project may set. If the amp is turned above this
 // level (from any source) the ESP32 pulls it back down. 96 = no limit.
+// In dB, as shown by the amp and the page, it is this number minus 96: 60 is -36 dB.
 // Use 40 until you have done the checklist "First use with your amp" in README.md.
 #define VOLUME_LIMIT    60

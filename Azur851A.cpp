@@ -8,6 +8,13 @@ void Azur851A::begin(HardwareSerial& port, int rxPin, int txPin) {
   port_ = &port;
   port_->setRxBufferSize(1024);  // keep replies that arrive while the network is busy
   port_->begin(9600, SERIAL_8N1, rxPin, txPin);
+  // End a command that was cut off by a reset. The amp calls that an unknown command, also if
+  // there was none, and can miss what is sent while it says so: stopNow() waits after this.
+  delay(10);  // the line may have been noisy until now
+  port_->print('\r');
+  port_->flush();
+  lastTxMs_ = millis();
+  starting_ = true;
 }
 
 void Azur851A::loop() {
@@ -42,6 +49,7 @@ void Azur851A::loop() {
     txCount_--;
   }
   reserved_ = false;
+  checkMute();
   checkLink();
 }
 
@@ -50,6 +58,15 @@ void Azur851A::transmit(const char* line, bool quiet) {
   port_->print('\r');
   if (logHandler_ && !quiet) logHandler_(true, line);
   lastTxMs_ = millis();
+  if (strncmp(line, "#1,26,", 6) == 0) directAsked_ = true;
+  if (strncmp(line, "#1,13,", 6) == 0) levelMs_ = millis();
+  if (strncmp(line, "#1,12,", 6) == 0) {
+    muteSent_ = line[6];
+    muteMs_ = millis();
+    muteUnanswered_++;
+    if (muteQueued_ > 0) muteQueued_--;
+  }
+  if (!quiet) stopPending_ = strncmp(line, "#1,16,", 6) == 0;
   if (link_ == LINK_IDLE) {
     link_ = LINK_WAITING;
     linkMs_ = lastTxMs_;
@@ -76,13 +93,6 @@ bool Azur851A::setVolumeNow(int level) {
 bool Azur851A::volumeStopNow() {
   if (!readyNow()) return false;
   transmit("#1,16,", false);
-  return true;
-}
-
-bool Azur851A::nudgeDownNow() {
-  if (!readyNow()) return false;
-  transmit("#1,15,", false);
-  transmit("#1,16,", false);  // at once, so that nothing can get in between
   return true;
 }
 
@@ -129,9 +139,10 @@ void Azur851A::checkLink() {
   if (state_.lastError && now - state_.lastErrorMs > DAY_MS) state_.lastErrorMs = now - DAY_MS;
 }
 
-void Azur851A::heardFromAmp() {
+void Azur851A::heardFromAmp(bool error) {
   state_.lastRxMs = notZero(millis());
   link_ = LINK_IDLE;
+  if (!error) starting_ = false;
   if (state_.noReply) {
     state_.noReply = false;
     volumeStop();  // harmless, and the amp may answer it with its volume
@@ -168,6 +179,7 @@ bool Azur851A::enqueue(const String& line, bool quiet) {
   txQueue_[(txHead_ + txCount_) % TX_QUEUE_LEN] = line;
   txQuiet_[(txHead_ + txCount_) % TX_QUEUE_LEN] = quiet;
   txCount_++;
+  if (line.startsWith("#1,12,")) muteQueued_++;
   return true;
 }
 
@@ -185,11 +197,61 @@ bool Azur851A::inputDown()             { return send(1, 10); }
 bool Azur851A::setTapeMonitor(bool on) { return send(1, 8, on ? "1" : "0"); }
 bool Azur851A::setPower(bool on)       { return send(1, 11, on ? "1" : "0"); }
 
-// The V1.0 document contradicts itself here. Its command table says "0 - Mute On", and that is
-// how a real 851A works: https://github.com/errestan/cambridge-audio-azur-851
+// The V1.0 document contradicts itself about which data mutes, and real amps differ: one mutes
+// with 1, another (https://github.com/errestan/cambridge-audio-azur-851) with 0. But they all
+// report 1 when muted. So compare that with what was asked for, and swap the two if needed.
 bool Azur851A::setMute(bool on) {
-  const char d[] = { on ? MUTE_ON : MUTE_OFF, '\0' };
-  return send(1, 12, d);
+  const char other = muteOn_ == '1' ? '0' : '1';
+  const char d[] = { on ? muteOn_ : other, '\0' };
+  if (!send(1, 12, d)) return false;
+  muteWanted_ = on;
+  muteRetries_ = 0;
+  return true;
+}
+
+void Azur851A::muteReported() {
+  if (zeroIgnored_ && state_.mute != 1) setLevel(0);  // so that was a real one
+  zeroIgnored_ = false;
+  if (muteUnanswered_ == 0) return;     // changed at the amp or with its remote
+  if (--muteUnanswered_ > 0) return;    // may be about the one before
+  // A volume change around the same time may have unmuted it. Then this says nothing about
+  // the command, and the real answer is still to come: checkMute() waits for that.
+  const bool clear = (int32_t)(muteMs_ - levelMs_) > 300;
+  if (state_.mute != muteWanted_ && muteWanted_ != UNKNOWN && (muteLearned_ || !clear)) {
+    muteUnanswered_ = 1;
+    return;
+  }
+  if (clear) {
+    muteOn_ = (state_.mute == 1) == (muteSent_ == '1') ? '1' : '0';
+    muteLearned_ = true;
+  }
+  if (muteQueued_ > 0) return;
+  if (state_.mute == muteWanted_) muteWanted_ = UNKNOWN;
+  else muteAgain();
+}
+
+// The amp may say nothing if it already was what the command asks for. If that isn't what
+// was wanted, it has the two the other way round, or the command got lost.
+void Azur851A::checkMute() {
+  if (muteUnanswered_ == 0 || muteQueued_ > 0 || millis() - muteMs_ < MUTE_REPLY_MS) return;
+  muteUnanswered_ = 0;
+  if (zeroIgnored_) setLevel(0);
+  zeroIgnored_ = false;
+  if (muteWanted_ == UNKNOWN) return;
+  if (state_.mute == muteWanted_ || state_.mute == UNKNOWN || state_.noReply) {
+    muteWanted_ = UNKNOWN;
+    return;
+  }
+  if (!muteLearned_ || muteRetries_ == 1) muteOn_ = muteOn_ == '1' ? '0' : '1';
+  muteAgain();
+}
+
+// Twice at most. After that it's up to whoever presses the button.
+void Azur851A::muteAgain() {
+  const int8_t wanted = muteWanted_;
+  const uint8_t retries = muteRetries_;
+  muteWanted_ = UNKNOWN;
+  if (wanted != UNKNOWN && retries < 2 && setMute(wanted == 1)) muteRetries_ = retries + 1;
 }
 
 bool Azur851A::setVolume(int level) {
@@ -198,15 +260,19 @@ bool Azur851A::setVolume(int level) {
   return send(1, 13, d, true);
 }
 
-bool Azur851A::volumeDown()            { return send(1, 15); }
 bool Azur851A::volumeStop()            { return send(1, 16); }
 
 void Azur851A::stopNow() {
   if (!port_) return;
-  txCount_ = 0;
-  port_->print("\r#1,16,\r");  // the first CR ends a frame that was cut off by a reset
+  txCount_ = muteQueued_ = 0;
+  muteWanted_ = UNKNOWN;
+  port_->flush();
+  const uint32_t waited = millis() - lastTxMs_;
+  if (waited < TX_GAP_MS) delay(TX_GAP_MS - waited);
+  port_->print("#1,16,\r");
   port_->flush();
   lastTxMs_ = millis();
+  stopPending_ = true;
   if (logHandler_) logHandler_(true, "#1,16,");
 }
 
@@ -299,12 +365,16 @@ void Azur851A::handleLine(const char* line) {
     case 4: valid = handleUpdate(number, data); break;
     case 5:
       valid = number >= 1 && number <= 9;
-      if (!valid) break;
+      if (valid && number >= 7 && stopPending_) {  // the amp was busy; VolumeControl asks again, so that's not worth showing
+        stopPending_ = false;
+        break;
+      }
+      if (!valid || (starting_ && number >= 7)) break;  // about the empty line in begin(), not worth showing
       state_.lastError = number;
       state_.lastErrorMs = millis();
       break;
   }
-  if (valid) heardFromAmp();
+  if (valid) heardFromAmp(group == 5);
 }
 
 bool Azur851A::handleSetupReply(int number, const char* data) {
@@ -339,12 +409,24 @@ bool Azur851A::handleVolume(const char* data) {
   char* end;
   const long level = strtol(data, &end, 10);
   if (end == data || *end != '\0' || level < 0 || level > 96) return false;
+  if (level == 0) {
+    // A real 851A reports 0 when it mutes, and the level again when it unmutes. In between it
+    // still has that level, so keep it: + must not start from 0. Someone who turns the knob
+    // gets there one step at a time.
+    if (muteWanted_ == 1 && muteUnanswered_ > 0 && !zeroIgnored_ && state_.volumeFresh && state_.volume > 5) return zeroIgnored_ = true;
+    beforeZero_ = state_.volumeFresh ? state_.volume : (int8_t)UNKNOWN;
+    zeroMs_ = millis();
+  }
+  setLevel(level);
+  return true;
+}
+
+void Azur851A::setLevel(int level) {
   state_.volume = level;
   state_.volumeFresh = true;
   state_.volumeMs = emptyMs_;
   state_.volumeReports++;
   state_.recentLevels[state_.volumeReports % 16] = level;
-  return true;
 }
 
 // Stores a reported value, ignoring anything empty, garbled or out of range.
@@ -359,7 +441,7 @@ static bool store(int8_t& field, const char* data, int lo, int hi) {
 bool Azur851A::handleUpdate(int number, const char* data) {
   if (number >= 1 && number <= 7) {
     if (data[0] != '\0' && strcmp(data, "0") != 0 && strcmp(data, "1") != 0) return false;
-    state_.input = number;
+    if (state_.input != number) inputChanged(number);
     state_.inputBalanced = (number <= 2 && data[0] == '1') ? 1 : 0;
     if (inputHandler_) inputHandler_(number, state_.inputBalanced == 1);
     return true;
@@ -371,16 +453,35 @@ bool Azur851A::handleUpdate(int number, const char* data) {
       if (!store(state_.power, data, 0, 1)) return false;
       if (state_.power == 0) state_.volumeRamp = 0;
       return true;
-    case 12: return store(state_.mute, data, 0, 1);
+    case 12:
+      if (!store(state_.mute, data, 0, 1)) return false;
+      // Muted with the remote: the 0 just before this was not a new level either, see handleVolume()
+      if (state_.mute == 1 && state_.volumeFresh && state_.volume == 0 && millis() - zeroMs_ < 200) {
+        if (beforeZero_ > 5) setLevel(beforeZero_);
+        else if (beforeZero_ == UNKNOWN) {
+          state_.volume = UNKNOWN;
+          state_.volumeFresh = false;
+        }
+      }
+      muteReported();
+      return true;
     case 13: return handleVolume(data);
     case 14: state_.volumeRamp = 1; state_.volumeFresh = false; return true;
     case 15: state_.volumeRamp = -1; state_.volumeFresh = false; return true;
     case 16:
+      stopPending_ = false;
+      if (data[0] == '\0') {
+        // A real 851A gives no level here. But it reports every step of a change, so if
+        // there was a report since the volume started moving, that is still the level.
+        state_.volumeRamp = 0;
+        state_.stopReports++;
+        if (state_.volumeFresh) setLevel(state_.volume);
+        return true;
+      }
       if (!handleVolume(data)) {
         state_.volumeFresh = false;  // it changed, but to what?
         return false;
       }
-      if (state_.volumeRamp == 0) state_.idleStops++;
       state_.volumeRamp = 0;
       state_.stopReports++;
       return true;
@@ -391,9 +492,34 @@ bool Azur851A::handleUpdate(int number, const char* data) {
     case 23: return store(state_.abusInput, data, 1, 8);
     case 24: return store(state_.bass, data, 0, 30);
     case 25: return store(state_.treble, data, 0, 30);
-    case 26: return store(state_.direct, data, 0, 1);
+    case 26: {
+      if (!store(state_.direct, data, 0, 1)) return false;
+      directEarly_ = !directAsked_;
+      directAsked_ = false;
+      directMs_ = millis();
+      if (state_.input != UNKNOWN) {
+        int8_t& known = state_.inputDirect[state_.input - 1];
+        directBefore_ = known;
+        known = state_.direct;
+      }
+      return true;
+    }
   }
   return false;
+}
+
+// The amp has a Direct setting for each input. There is no command to ask for it, so go
+// back to what was last reported for this input. If the amp reports it now, that counts,
+// also if that came just before the report of the input.
+void Azur851A::inputChanged(int input) {
+  int8_t& known = state_.inputDirect[input - 1];
+  if (directEarly_ && millis() - directMs_ < 100) {
+    if (state_.input != UNKNOWN) state_.inputDirect[state_.input - 1] = directBefore_;
+    known = state_.direct;
+  }
+  directEarly_ = false;
+  state_.direct = known;
+  state_.input = input;
 }
 
 const char* Azur851A::errorText(int code) {
