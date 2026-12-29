@@ -33,6 +33,13 @@ Work in this order: [software](#software-setup-arduino-ide), [WiFi](#wifi-setup)
 | DB9 cable / connector | Goes to the amp's RS232 port, which has pins: you need a *socket* (holes) at that end |
 | Jumper wires | The pin headers of the ESP32 and the module have to be soldered on, or buy them with headers |
 
+<p align="center">
+  <img src="docs/photo-case.jpg" alt="Grey 3D-printed case, with the DB9 socket sticking out at the front" height="230">
+  <img src="docs/photo-inside.jpg" alt="The open back of the case: the RS232 module above the ESP32, with its USB-C port facing out" height="230">
+  <img src="docs/photo-boards.jpg" alt="The RS232 module with its DB9 socket, joined to the ESP32-S3-Zero with short soldered wires" height="230"><br>
+  <sub>A real one: in its 3D-printed case, the open back with the USB-C port, and the two boards outside the case</sub>
+</p>
+
 ## Software setup (Arduino IDE)
 
 1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.3.6 or newer. No extra libraries are needed.

@@ -133,6 +133,6 @@ To try the page without an ESP32 or amp (needs Node.js), run this and open <http
 | `VolumeControl.h/.cpp` | All volume changes: stepping, limit, checks on raw commands |
 | `webpage.h` | Web UI (HTML, CSS and JS stored in flash) |
 | `config.h` | Pins, hostname, setup network, LED, volume limit |
-| `docs/` | These notes, and the picture in the README |
+| `docs/` | These notes, and the pictures in the README |
 | `tests/` | Tests that run on a PC, and a simulated amp to try the page |
 | `secrets.example.h` | Template for the optional `secrets.h` (OTA password, git-ignored) |
