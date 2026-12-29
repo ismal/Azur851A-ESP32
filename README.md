@@ -40,6 +40,10 @@ Work in this order: [software](#software-setup-arduino-ide), [WiFi](#wifi-setup)
   <sub>A real one: in its 3D-printed case, the open back with the USB-C port, and the two boards outside the case</sub>
 </p>
 
+The case is [ESP32-C3 Supermini RS232 Sensorcase](https://makerworld.com/en/models/2409780-esp32-c3-supermini-rs232-sensorcase) by christian.brosius on
+MakerWorld ([CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)). It is made for the ESP32-C3 Supermini, but as the photos show, the
+ESP32-S3-Zero fits too. RS232 modules differ in size, so compare yours before you print it.
+
 ## Software setup (Arduino IDE)
 
 1. Install the **esp32 by Espressif Systems** board package (Boards Manager), version 3.3.6 or newer. No extra libraries are needed.
